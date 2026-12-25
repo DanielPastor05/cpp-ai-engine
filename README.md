@@ -376,7 +376,7 @@ no link line to export.
 
 ## API stability
 
-The version is `0.7.1` and the leading zero is doing work: **the API is not
+The version is `0.7.2` and the leading zero is doing work: **the API is not
 stable yet.** `Tensor` and its operations are settled; `nn::Module`, `optim` and
 `serialize` are settled in shape, with layers added and none changing signature;
 `cuda::` is additive. **`engine::detail` is not public** — `Storage` and
