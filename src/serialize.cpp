@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -64,7 +65,7 @@ void check_unique_names(const std::vector<std::pair<std::string, Tensor>>& param
 }  // namespace
 
 // ---------------------------------------------------------
-// Guardar
+// Saving
 // ---------------------------------------------------------
 
 void save_parameters(const std::vector<std::pair<std::string, Tensor>>& params,
@@ -72,9 +73,16 @@ void save_parameters(const std::vector<std::pair<std::string, Tensor>>& params,
     require_little_endian();
     check_unique_names(params);
 
-    std::ofstream out(path, std::ios::binary);
+    // Written next to the destination and renamed over it at the end. Opening the
+    // destination directly truncates it first, so a full disk or a process killed
+    // half way through a save used to destroy the previous checkpoint as well.
+    //
+    // This covers the process dying, not the machine losing power: nothing here
+    // asks the disk to flush.
+    const std::string partial = path + ".tmp";
+    std::ofstream out(partial, std::ios::binary);
     if (!out) {
-        throw std::runtime_error("Could not open for writing: " + path);
+        throw std::runtime_error("Could not open for writing: " + partial);
     }
 
     out.write(kMagic, sizeof(kMagic));
@@ -95,8 +103,19 @@ void save_parameters(const std::vector<std::pair<std::string, Tensor>>& params,
                   static_cast<std::streamsize>(tensor.size() * sizeof(float)));
     }
 
+    // Closed before it is checked: the last buffer is only written here, and on a
+    // full disk this is where it fails.
+    out.close();
+    std::error_code error;
     if (!out) {
-        throw std::runtime_error("Error writing the weights to: " + path);
+        std::filesystem::remove(partial, error);
+        throw std::runtime_error("Error writing the weights to: " + partial);
+    }
+    std::filesystem::rename(partial, path, error);
+    if (error) {
+        const std::string reason = error.message();
+        std::filesystem::remove(partial, error);
+        throw std::runtime_error("Could not replace '" + path + "': " + reason);
     }
 }
 
@@ -253,7 +272,10 @@ size_t load_parameters(std::vector<std::pair<std::string, Tensor>>& params, cons
     check_unique_names(params);
     std::vector<std::pair<std::string, StoredTensor>> stored = read_file(path);
 
-    size_t loaded = 0;
+    // Everything is checked before anything is written. Copying along the way left
+    // the model with some of the file's weights and some of its own when a later
+    // parameter turned out not to match.
+    std::vector<std::pair<const StoredTensor*, Tensor*>> copies;
     std::set<std::string> used;
 
     for (auto& entry : params) {
@@ -288,9 +310,8 @@ size_t load_parameters(std::vector<std::pair<std::string, Tensor>>& params, cons
                                      std::to_string(it->second.data.size()) + " values in '" +
                                      path + "'.");
         }
-        std::copy_n(it->second.data.data(), entry.second.size(), entry.second.data());
+        copies.emplace_back(&it->second, &entry.second);
         used.insert(entry.first);
-        ++loaded;
     }
 
     if (strict && used.size() != stored.size()) {
@@ -301,7 +322,11 @@ size_t load_parameters(std::vector<std::pair<std::string, Tensor>>& params, cons
             }
         }
     }
-    return loaded;
+
+    for (const auto& copy : copies) {
+        std::copy_n(copy.first->data.data(), copy.second->size(), copy.second->data());
+    }
+    return copies.size();
 }
 
 size_t load_parameters(nn::Module& model, const std::string& path, bool strict) {

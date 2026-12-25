@@ -33,7 +33,7 @@ std::ifstream open_idx(const std::string& path, uint32_t expected_magic, uint32_
     const uint32_t magic = read_be_uint32(in, path);
     if (magic != expected_magic) {
         throw std::runtime_error("'" + path + "' does not have the expected IDX magic (" +
-                                 std::to_string(expected_magic) + ", encontrado " +
+                                 std::to_string(expected_magic) + ", found " +
                                  std::to_string(magic) + ").");
     }
 
@@ -45,6 +45,28 @@ std::ifstream open_idx(const std::string& path, uint32_t expected_magic, uint32_
         dims.push_back(read_be_uint32(in, path));
     }
     return in;
+}
+
+// Refuses a header that asks for more than the file holds, before allocating for
+// it. The same defence as src/serialize.cpp and for the same reason: a dataset is
+// a thing people download, and sixteen bytes should not be able to ask for four
+// billion images. `n` is what will be read, not what the header claims, so taking
+// a few samples from a truncated download still works.
+void require_payload(std::ifstream& in, uint64_t n, uint64_t bytes_each, const std::string& path) {
+    const std::streamoff at = in.tellg();
+    in.seekg(0, std::ios::end);
+    const std::streamoff end = in.tellg();
+    in.seekg(at, std::ios::beg);
+    if (at < 0 || end < at || !in) {
+        throw std::runtime_error("Could not measure: " + path);
+    }
+    const uint64_t available = static_cast<uint64_t>(end - at);
+    // No samples would always fit, however large each one claims to be.
+    if (n == 0 || bytes_each == 0 || n > available / bytes_each) {
+        throw std::runtime_error("'" + path + "' declares " + std::to_string(n) + " samples of " +
+                                 std::to_string(bytes_each) + " bytes and only has " +
+                                 std::to_string(available) + " bytes of them.");
+    }
 }
 
 bool file_exists(const std::string& path) {
@@ -64,10 +86,13 @@ Tensor load_idx_images(const std::string& path, size_t max_samples) {
     }
     const size_t height = dims[0];
     const size_t width = dims[1];
-    const size_t pixels = height * width;
-
     size_t n = count;
     if (max_samples > 0 && max_samples < n) n = max_samples;
+
+    // Two 32-bit factors: the product fits in 64 bits, and once it is known to fit
+    // in the file it fits in a size_t too.
+    require_payload(in, n, static_cast<uint64_t>(dims[0]) * dims[1], path);
+    const size_t pixels = height * width;
 
     Tensor images({n, 1, height, width}, 0.0f, false);
     std::vector<unsigned char> buffer(pixels);
@@ -95,6 +120,8 @@ std::vector<size_t> load_idx_labels(const std::string& path, size_t max_samples)
 
     size_t n = count;
     if (max_samples > 0 && max_samples < n) n = max_samples;
+
+    require_payload(in, n, 1, path);
 
     std::vector<size_t> labels;
     labels.reserve(n);

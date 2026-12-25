@@ -21,7 +21,12 @@
 //
 //   clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
 //       -Iinclude tests/fuzz_serialize.cpp src/*.cpp -o fuzz_serialize
+//   mkdir corpus && cp tests/fixtures/*.bin corpus/
 //   ./fuzz_serialize -max_total_time=60 corpus/
+//
+// The fixtures are the seeds: real weight files, the largest of them 8 KB. The
+// corpus used to be seeded with a trained CNN of 828 KB, which the cap below threw
+// away before the parser saw a byte of it.
 //
 // It writes the input to a temporary file because the public API takes a path
 // rather than a buffer. That costs a syscall per case and keeps the fuzzer
