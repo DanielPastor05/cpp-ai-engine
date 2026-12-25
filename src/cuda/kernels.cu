@@ -198,7 +198,8 @@ __global__ void binary_broadcast(const float* __restrict__ a, const float* __res
 __global__ void relu_forward(const float* __restrict__ x, float* __restrict__ out, long long n) {
     const long long stride = (long long)blockDim.x * gridDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        out[i] = fmaxf(0.0f, x[i]);
+        // Not fmaxf, which returns the number when one side is NaN.
+        out[i] = (x[i] < 0.0f) ? 0.0f : x[i];
     }
 }
 
@@ -206,7 +207,7 @@ __global__ void relu_grad(const float* __restrict__ x, const float* __restrict__
                           float* __restrict__ out, long long n) {
     const long long stride = (long long)blockDim.x * gridDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        out[i] = (x[i] > 0.0f) ? g[i] : 0.0f;
+        out[i] = (x[i] <= 0.0f) ? 0.0f : g[i];
     }
 }
 

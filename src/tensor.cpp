@@ -37,17 +37,16 @@ void manual_seed(uint64_t seed) {
 
 TensorImpl::TensorImpl(const std::vector<size_t>& s, float fill_val, bool req_grad)
     : shape(s), requires_grad(req_grad) {
+    // Checked before the strides, which are products of the same dimensions.
+    const size_t total_elements = checked_product(shape);
     compute_strides();
-    size_t total_elements = 1;
-    for (size_t dim : shape) total_elements *= dim;
     storage.assign(total_elements, fill_val);
 }
 
 TensorImpl::TensorImpl(const std::vector<size_t>& s, const std::vector<float>& d, bool req_grad)
     : storage(d), shape(s), requires_grad(req_grad) {
+    const size_t total_elements = checked_product(shape);
     compute_strides();
-    size_t total_elements = 1;
-    for (size_t dim : shape) total_elements *= dim;
     if (storage.size() != total_elements) {
         throw std::invalid_argument(
             "The number of elements in data does not match the given shape.");
@@ -477,7 +476,7 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
 Tensor Tensor::slice(size_t axis, size_t start, size_t count) const {
     check_axis(axis, ndim(), "slice", shape_str());
     if (count == 0) throw std::invalid_argument("slice needs at least one element.");
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("slice [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") runs off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");
@@ -544,7 +543,7 @@ void Tensor::copy_into(const Tensor& src, size_t axis, size_t start) {
     }
     const size_t count = src.shape()[axis];
     if (count == 0) throw std::invalid_argument("copy_into needs at least one element.");
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("copy_into [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") runs off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");
@@ -614,7 +613,7 @@ void Tensor::copy_into_rows(const Tensor& src, size_t axis, const std::vector<si
     const size_t count = src.shape()[axis];
     if (count == 0) throw std::invalid_argument("copy_into_rows needs at least one element.");
     for (size_t r = 0; r < rows; ++r) {
-        if (offsets[r] + count > shape()[axis]) {
+        if (!fits(offsets[r], count, shape()[axis])) {
             throw std::out_of_range("copy_into_rows: row " + std::to_string(r) + " writes [" +
                                     std::to_string(offsets[r]) + ", " +
                                     std::to_string(offsets[r] + count) + ") off axis " +
@@ -686,7 +685,7 @@ void Tensor::scatter_rows(const Tensor& src, size_t axis, const std::vector<size
             throw std::out_of_range("scatter_rows: row " + std::to_string(r) + " names slot " +
                                     std::to_string(into[r]) + " of a tensor " + shape_str() + ".");
         }
-        if (offsets[r] + count > shape()[axis]) {
+        if (!fits(offsets[r], count, shape()[axis])) {
             throw std::out_of_range("scatter_rows: row " + std::to_string(r) + " writes [" +
                                     std::to_string(offsets[r]) + ", " +
                                     std::to_string(offsets[r] + count) + ") off axis " +
@@ -836,7 +835,7 @@ Tensor Tensor::select_rows_window(const std::vector<size_t>& indices, size_t axi
     if (count == 0) {
         throw std::invalid_argument("select_rows_window needs at least one element.");
     }
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("select_rows_window reads [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");

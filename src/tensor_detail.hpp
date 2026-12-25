@@ -24,6 +24,10 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace engine {
@@ -48,6 +52,20 @@ constexpr size_t kMatmulParallelFloor = 1u << 20;
 constexpr size_t kMatmulChunkWork = 1u << 16;
 
 using parallel::kElementsPerThread;
+
+// Whether every value is finite. An exponent of all ones -- infinity or NaN --
+// carries into the sign bit when one is added to it, and no other does. No
+// comparison and no early exit: this is the form the compiler vectorises, and the
+// scan has to stay invisible next to the matrix product it guards.
+inline bool all_finite(const float* values, size_t count) {
+    uint32_t carried = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t bits;
+        std::memcpy(&bits, values + i, sizeof(bits));
+        carried |= (bits & 0x7F800000u) + 0x00800000u;
+    }
+    return (carried >> 31) == 0;
+}
 
 // Returns 0 -- "run inline" -- when the product is too small to split.
 inline size_t matmul_rows_per_thread(size_t rows, size_t K, size_t N) {
@@ -109,6 +127,28 @@ inline void transpose_blocked(const float* ENGINE_RESTRICT src, float* ENGINE_RE
 
 inline bool track(bool requires_grad) {
     return requires_grad && autograd::grad_enabled();
+}
+
+// The element count of a shape, refusing one that does not fit in a size_t.
+// Unchecked, two dimensions of 2^33 wrap to zero and the tensor is created empty
+// while its shape says otherwise. The weight-file parser already checked this;
+// the constructors did not.
+inline size_t checked_product(const std::vector<size_t>& dims) {
+    size_t total = 1;
+    for (size_t dim : dims) {
+        if (dim != 0 && total > std::numeric_limits<size_t>::max() / dim) {
+            throw std::invalid_argument("The shape has more elements than can be addressed.");
+        }
+        total *= dim;
+    }
+    return total;
+}
+
+// Whether [start, start + count) lies inside an axis of `length`, written so that
+// the sum is never computed: with a start near the maximum it wraps to a small
+// number and the check passes.
+inline bool fits(size_t start, size_t count, size_t length) {
+    return count <= length && start <= length - count;
 }
 
 inline size_t product(const std::vector<size_t>& dims, size_t from = 0, size_t to = 0) {
