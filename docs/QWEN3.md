@@ -69,6 +69,10 @@ and nothing coming down until the logits are read.
 RTX 5070 Ti Laptop, fp32, 511 positions already in the cache, medians of 15. The column
 for Transformers is SDPA with a static cache on the same card.
 
+**The laptop was saving power** when these were taken, both columns: Windows in its most
+efficient mode and the card held to 65 W of the 140 it can take. That moves its clocks
+while a program runs, so read the shape of these tables and not the second digit.
+
 | Sequences | A step | Ids per second | Copying the logits back | Transformers, a step |
 |---|---|---|---|---|
 | 1 | 10.6 ms | 94 | 0.6 ms | 55 ms |
