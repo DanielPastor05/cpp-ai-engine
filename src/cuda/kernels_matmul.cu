@@ -436,9 +436,39 @@ static_assert(kTcBM / (kTcWarpM * kWmmaM) * (kTcBN / (kTcWarpN * kWmmaN)) == kTc
 constexpr int kTcSmem = kTcBM * kTcBK + kTcBK * kTcBN;
 static_assert(kTcSmem >= kTcWarps * kWmmaM * kWmmaN, "edge staging must fit in the A/B buffer");
 
-__global__ void matmul_tensor_core(const float* __restrict__ A, const float* __restrict__ B,
-                                   float* __restrict__ C, int M, int K, int N, long long a_stride,
-                                   long long b_stride) {
+// Two blocks have to fit in an SM, so that one can multiply while the other waits
+// for global memory. Left alone the compiler takes more than 128 registers a
+// thread, which is all it takes for a second block of 256 threads not to fit.
+constexpr int kTcBlocksPerSm = 2;
+
+// One staged value, or zero outside the matrix.
+//
+// The bounds check picks the address, not whether to read. Written the obvious way,
+// `inside ? __float2half(p[at]) : 0`, every load is conditional, and compiled for an
+// RTX 50 card the fp16 kernel then took most of its values one at a time: load, wait,
+// convert, load the next. Unconditional loads can be issued several together. Element 0
+// always exists, so the address is good even when the value is thrown away.
+__device__ __forceinline__ float staged_value(const float* p, long long at, bool inside) {
+    const float v = p[inside ? at : 0LL];
+    return inside ? v : 0.0f;
+}
+
+// The same four at a time. Only when the row length is a multiple of four: that keeps
+// the address on 16 bytes, and puts all four values on the same side of the edge.
+__device__ __forceinline__ float4 staged_vector(const float* p, long long at, bool inside) {
+    const float4 v = *reinterpret_cast<const float4*>(p + (inside ? at : 0LL));
+    return inside ? v : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+__device__ __forceinline__ void store_halves(__half* to, const float4& v) {
+    half2* pair = reinterpret_cast<half2*>(to);
+    pair[0] = __float22half2_rn(make_float2(v.x, v.y));
+    pair[1] = __float22half2_rn(make_float2(v.z, v.w));
+}
+
+__global__ __launch_bounds__(kTcBlock, kTcBlocksPerSm) void matmul_tensor_core(
+    const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C, int M, int K,
+    int N, long long a_stride, long long b_stride) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     using namespace nvcuda;
 
@@ -479,9 +509,8 @@ __global__ void matmul_tensor_core(const float* __restrict__ A, const float* __r
             const int g_col = k_base + c;
             // Rounded to tf32 **here**, once per staged value, rather than after
             // every fragment load. See the note below the b-staging loop.
-            As[idx] = (g_row < M && g_col < K)
-                          ? wmma::__float_to_tf32(A[(long long)g_row * K + g_col])
-                          : 0.0f;
+            As[idx] = wmma::__float_to_tf32(
+                staged_value(A, (long long)g_row * K + g_col, g_row < M && g_col < K));
         }
 #pragma unroll
         for (int t = 0; t < (kTcBK * kTcBN) / kTcBlock; ++t) {
@@ -490,9 +519,8 @@ __global__ void matmul_tensor_core(const float* __restrict__ A, const float* __r
             const int c = idx % kTcBN;
             const int g_row = k_base + r;
             const int g_col = block_col + c;
-            Bs[idx] = (g_row < K && g_col < N)
-                          ? wmma::__float_to_tf32(B[(long long)g_row * N + g_col])
-                          : 0.0f;
+            Bs[idx] = wmma::__float_to_tf32(
+                staged_value(B, (long long)g_row * N + g_col, g_row < K && g_col < N));
         }
 
         // Why the rounding moved up here, which was worth 8% and is the third
@@ -606,9 +634,9 @@ __global__ void matmul_tensor_core(const float* __restrict__ A, const float* __r
 // The same tile in fp16, which is the one the tensor cores were built for
 // ---------------------------------------------------------
 //
-// docs/CUDA.md records that the tf32 kernel above lands at 31.5% of peak against
-// the fp32 kernel's 46.5%, and that the reason is the card rather than the code:
-// on consumer Ampere, dense tf32 tensor throughput is *the same* 16.2 TFLOP/s as
+// On a 3060 Ti the tf32 kernel above landed at 31.5% of peak against the fp32
+// kernel's 46.5%, and there is a limit to what tuning it can do there: on consumer
+// Ampere, dense tf32 tensor throughput is *the same* 16.2 TFLOP/s as
 // fp32. The famous 2x needs fp16. This is that kernel, so the claim stops being
 // an argument and becomes a row in a table.
 //
@@ -635,13 +663,17 @@ __global__ void matmul_tensor_core(const float* __restrict__ A, const float* __r
 constexpr int kHWmmaK = 16;                              // fp16 fragments step 16 along K
 constexpr int kHTcSmem = kTcBM * kTcBK + kTcBK * kTcBN;  // in halves: 16 KB
 
-__global__ void matmul_tensor_core_fp16(const float* __restrict__ A, const float* __restrict__ B,
-                                        float* __restrict__ C, int M, int K, int N,
-                                        long long a_stride, long long b_stride) {
+// UseVector4 reads the operands four values at a time, as `vectorized` does, and has
+// its requirement: K and N multiples of four.
+template <bool UseVector4>
+__global__ __launch_bounds__(kTcBlock, kTcBlocksPerSm) void matmul_tensor_core_fp16(
+    const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C, int M, int K,
+    int N, long long a_stride, long long b_stride) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     using namespace nvcuda;
 
-    __shared__ __half smem[kHTcSmem];
+    // Aligned because the vector path stores halves in pairs.
+    __shared__ __align__(16) __half smem[kHTcSmem];
     __half* As = smem;
     __half* Bs = smem + kTcBM * kTcBK;
 
@@ -665,25 +697,54 @@ __global__ void matmul_tensor_core_fp16(const float* __restrict__ A, const float
     }
 
     for (int k_base = 0; k_base < K; k_base += kTcBK) {
+        if constexpr (UseVector4) {
+            constexpr int kReadsA = (kTcBM * kTcBK / 4) / kTcBlock;
+            constexpr int kReadsB = (kTcBK * kTcBN / 4) / kTcBlock;
+            float4 a_values[kReadsA];
+            float4 b_values[kReadsB];
+
+            // All of A, then all of B, each read whole before any of it is stored.
 #pragma unroll
-        for (int t = 0; t < (kTcBM * kTcBK) / kTcBlock; ++t) {
-            const int idx = t * kTcBlock + threadIdx.x;
-            const int r = idx / kTcBK;
-            const int c = idx % kTcBK;
-            const int g_row = block_row + r;
-            const int g_col = k_base + c;
-            As[idx] = (g_row < M && g_col < K) ? __float2half(A[(long long)g_row * K + g_col])
-                                               : __float2half(0.0f);
-        }
+            for (int t = 0; t < kReadsA; ++t) {
+                const int idx = t * kTcBlock + threadIdx.x;
+                const int g_row = block_row + idx / (kTcBK / 4);
+                const int g_col = k_base + (idx % (kTcBK / 4)) * 4;
+                a_values[t] =
+                    staged_vector(A, (long long)g_row * K + g_col, g_row < M && g_col < K);
+            }
 #pragma unroll
-        for (int t = 0; t < (kTcBK * kTcBN) / kTcBlock; ++t) {
-            const int idx = t * kTcBlock + threadIdx.x;
-            const int r = idx / kTcBN;
-            const int c = idx % kTcBN;
-            const int g_row = k_base + r;
-            const int g_col = block_col + c;
-            Bs[idx] = (g_row < K && g_col < N) ? __float2half(B[(long long)g_row * N + g_col])
-                                               : __float2half(0.0f);
+            for (int t = 0; t < kReadsA; ++t) {
+                store_halves(As + (t * kTcBlock + threadIdx.x) * 4, a_values[t]);
+            }
+#pragma unroll
+            for (int t = 0; t < kReadsB; ++t) {
+                const int idx = t * kTcBlock + threadIdx.x;
+                const int g_row = k_base + idx / (kTcBN / 4);
+                const int g_col = block_col + (idx % (kTcBN / 4)) * 4;
+                b_values[t] =
+                    staged_vector(B, (long long)g_row * N + g_col, g_row < K && g_col < N);
+            }
+#pragma unroll
+            for (int t = 0; t < kReadsB; ++t) {
+                store_halves(Bs + (t * kTcBlock + threadIdx.x) * 4, b_values[t]);
+            }
+        } else {
+#pragma unroll
+            for (int t = 0; t < (kTcBM * kTcBK) / kTcBlock; ++t) {
+                const int idx = t * kTcBlock + threadIdx.x;
+                const int g_row = block_row + idx / kTcBK;
+                const int g_col = k_base + idx % kTcBK;
+                As[idx] = __float2half(
+                    staged_value(A, (long long)g_row * K + g_col, g_row < M && g_col < K));
+            }
+#pragma unroll
+            for (int t = 0; t < (kTcBK * kTcBN) / kTcBlock; ++t) {
+                const int idx = t * kTcBlock + threadIdx.x;
+                const int g_row = k_base + idx / kTcBN;
+                const int g_col = block_col + idx % kTcBN;
+                Bs[idx] = __float2half(
+                    staged_value(B, (long long)g_row * N + g_col, g_row < K && g_col < N));
+            }
         }
         __syncthreads();
 
@@ -824,8 +885,15 @@ bool matmul(const Storage& a, const Storage& b, Storage& out, size_t batch, size
         if ((rows + kTcBM - 1) / kTcBM > kMaxGridYZ) return false;
         const dim3 grid((unsigned)((cols + kTcBN - 1) / kTcBN),
                         (unsigned)((rows + kTcBM - 1) / kTcBM), (unsigned)batch);
-        matmul_tensor_core_fp16<<<grid, kTcBlock>>>(a.device(), b.device(), out.device_write(), M,
-                                                    K, N, a_stride, b_stride);
+        // A misaligned float4 read does not fail, it returns something else, so the shape
+        // decides. Either way it is the same product, rounded the same.
+        if (K % 4 == 0 && N % 4 == 0) {
+            matmul_tensor_core_fp16<true><<<grid, kTcBlock>>>(
+                a.device(), b.device(), out.device_write(), M, K, N, a_stride, b_stride);
+        } else {
+            matmul_tensor_core_fp16<false><<<grid, kTcBlock>>>(
+                a.device(), b.device(), out.device_write(), M, K, N, a_stride, b_stride);
+        }
         return launched_ok("matmul_tensor_core_fp16", out);
     }
 
@@ -908,6 +976,8 @@ void collect_matmul_probes(std::vector<Probe>& out) {
     out.push_back({"matmul_register_tiled", (const void*)matmul_register_tiled<false>, kRegBlock});
     out.push_back({"matmul_vectorized", (const void*)matmul_register_tiled<true>, kRegBlock});
     out.push_back({"matmul_tensor_core", (const void*)matmul_tensor_core, kTcBlock});
+    out.push_back(
+        {"matmul_tensor_core_fp16", (const void*)matmul_tensor_core_fp16<true>, kTcBlock});
 }
 
 }  // namespace shared

@@ -305,9 +305,15 @@ WMMA, and tf32 reaches 31.5% because on consumer Ampere dense tf32 throughput is
 one. "The famous 2× needs fp16" stops being an argument and becomes two rows of a
 table. **That is not a tie with cuBLAS:** the last column is cuBLAS in fp32. Its own
 fp16 product is the fair opponent, and on a second card, an RTX 5070 Ti Laptop,
-cuBLAS is [**8.6× ahead**](docs/CUDA.md#fp16-against-cublass-fp16-on-a-second-card)
-at the same precision. There `tensorcore-fp16` also loses to `vectorized`, which is
-1.27× behind cuBLAS in fp32. Neither is selected automatically and neither trains
+cuBLAS is [**1.64× ahead**](docs/CUDA.md#fp16-against-cublass-fp16-on-a-second-card)
+at the same precision. There `tensorcore-fp16` is 2.5× as fast as `vectorized`, which
+is 1.28× behind cuBLAS in fp32.
+
+**It was 8.6× until the kernel was taken apart.** It was waiting for memory: a
+bounds check made it take most of its values one at a time, and only one block fitted
+in an SM. [What each fix was worth](docs/CUDA.md#why-they-were-slow-waiting-not-multiplying)
+is measured one at a time. The two tensor-core columns above are the old kernels, not yet
+measured again on that card. Neither is selected automatically and neither trains
 anything: fp16 loses *range*, which is what loss scaling exists to manage and this
 engine has none.
 

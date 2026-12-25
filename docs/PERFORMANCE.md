@@ -467,6 +467,12 @@ it 5.8× faster than the tiled version. Low occupancy chosen deliberately is a
 different thing from low occupancy discovered afterwards, and until this table
 existed there was no way to tell which one this was.
 
+**The 17% row was the defect**, and it sat in this table for a while before anybody
+asked. One block per SM leaves the tensor cores idle whenever it waits for memory.
+`matmul_tensor_core` and its fp16 twin are now compiled to fit twice, at 128 registers;
+the row is as this card measured it before that.
+[docs/CUDA.md](CUDA.md#why-they-were-slow-waiting-not-multiplying) has what it was worth.
+
 The `limiter` column is a deduction rather than a reported field: the runtime
 says how many blocks fit, not what stopped it there, so each candidate ceiling is
 computed and whichever binds first is named. "33% occupancy" is not actionable;

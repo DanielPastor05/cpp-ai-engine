@@ -522,6 +522,11 @@ void run_cuda_parity_tests() {
                     "x" + std::to_string(c.N),
                 [&] { return P.matmul(Q); }, tf32_tolerance(c.K));
         }
+        Tensor QH = Tensor::randn({3, 2, 40, 24});
+        Tensor KH = Tensor::randn({3, 2, 24, 40});
+        compare(
+            "[fp16] batched (3,2,40,24) x (3,2,24,40)", [&] { return QH.matmul(KH); },
+            tf32_tolerance(24));
 
         // The case that carries the weight, for the reason the tf32 one does:
         // products of small integers are exact in fp16 too -- its mantissa holds
@@ -534,11 +539,16 @@ void run_cuda_parity_tests() {
             // scoped them to its own block. 65x33x67 is the one that matters:
             // an N of 67 is not a multiple of four, which is the store's
             // requirement, so it exercises the edge path both kernels share.
+            //
+            // The kernel reads four values at a time when K and N are multiples of
+            // four and one at a time otherwise. 129x100x132 takes the first path
+            // over several blocks with a remainder on every axis; 65x33x67 and
+            // 129x96x130 take the second.
             struct ExactCase {
                 size_t M, K, N;
             };
             const ExactCase fp16_shapes[] = {
-                {16, 16, 16}, {64, 32, 64}, {65, 33, 67}, {129, 96, 130}};
+                {16, 16, 16}, {64, 32, 64}, {65, 33, 67}, {129, 96, 130}, {129, 100, 132}};
 
             bool exact = true;
             for (const ExactCase& e : fp16_shapes) {
@@ -562,6 +572,21 @@ void run_cuda_parity_tests() {
         }
 
         cuda::set_matmul_kernel(cuda::MatmulKernel::Auto);
+
+        // --- and that two blocks of either fit in an SM ---
+        //
+        // Not a matter of parity: the numbers are right with one. But a block that
+        // is alone leaves the SM idle every time it waits for memory, and that is
+        // how both kernels ran until the compiler was held to 128 registers a
+        // thread. Nothing else would notice if a change took them past it again.
+        for (const char* name : {"matmul_tensor_core", "matmul_tensor_core_fp16"}) {
+            int blocks = 0;  // stays at zero if the kernel is not in the report
+            for (const cuda::KernelOccupancy& k : cuda::kernel_occupancy()) {
+                if (k.name == name) blocks = k.blocks_per_sm;
+            }
+            testing::check(blocks >= 2, std::string(name) + " fits at least twice in an SM (" +
+                                            std::to_string(blocks) + ")");
+        }
     }
 
     // --- element-wise operations ---
