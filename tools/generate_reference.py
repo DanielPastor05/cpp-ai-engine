@@ -43,10 +43,7 @@ VERSION = 1
 #
 # All little-endian, as the engine requires.
 # ---------------------------------------------------------------------------
-def write_fixture(name, tensors):
-    os.makedirs(FIXTURES, exist_ok=True)
-    path = os.path.join(FIXTURES, name + ".bin")
-
+def write_tensors(path, tensors):
     with open(path, "wb") as f:
         f.write(MAGIC)
         f.write(struct.pack("<I", VERSION))
@@ -63,6 +60,10 @@ def write_fixture(name, tensors):
                 f.write(struct.pack("<Q", d))
             f.write(t.reshape(-1).numpy().astype("<f4").tobytes())
 
+
+def write_fixture(name, tensors):
+    os.makedirs(FIXTURES, exist_ok=True)
+    write_tensors(os.path.join(FIXTURES, name + ".bin"), tensors)
     print(f"  {name+'.bin':38s} {len(tensors):2d} tensors")
 
 
