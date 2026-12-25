@@ -326,8 +326,15 @@ void Storage::sync_device() const {
     ensure_device_buffer();
     if (buf_->device_valid) return;
     if (buf_->device != nullptr && buf_->count != 0) {
-        materialise();
-        cuda::detail::copy_to_device(buf_->device, buf_->host.data(), buf_->count);
+        // Zeros nobody has written over yet have no values on this side to send, and
+        // the card can write its own. A key/value cache of a few gigabytes starts
+        // life as exactly that.
+        if (buf_->host.empty() && buf_->fill == 0.0f) {
+            cuda::detail::zero_on_device(buf_->device, buf_->count);
+        } else {
+            materialise();
+            cuda::detail::copy_to_device(buf_->device, buf_->host.data(), buf_->count);
+        }
     }
     buf_->device_valid = true;
 }
@@ -335,6 +342,14 @@ void Storage::sync_device() const {
 const float* Storage::device() const {
     sync_device();
     return buf_->device;
+}
+
+void Storage::move_to_device() {
+    sync_device();
+    if (buf_->device == nullptr) return;
+    buf_->host_valid = false;
+    pool().give(std::move(buf_->host));
+    buf_->host = {};
 }
 
 float* Storage::device_mut() {

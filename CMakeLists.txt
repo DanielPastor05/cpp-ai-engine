@@ -21,6 +21,10 @@ set(SOURCES
     src/transformer.cpp
     src/optim.cpp
     src/serialize.cpp
+    src/safetensors.cpp
+    src/json.cpp
+    src/decoder.cpp
+    src/models/qwen3.cpp
     src/data.cpp
     src/parallel.cpp
     src/storage.cpp
@@ -64,7 +68,8 @@ if(ENGINE_CUDA)
     # product came out into its own unit because it is the family nothing else
     # calls into; src/cuda/kernels_common.cuh carries what the two share, and
     # says why four helpers had to gain external linkage to make the split safe.
-    list(APPEND SOURCES src/cuda/runtime.cu src/cuda/kernels.cu src/cuda/kernels_matmul.cu)
+    list(APPEND SOURCES src/cuda/runtime.cu src/cuda/kernels.cu src/cuda/kernels_matmul.cu
+                 src/cuda/kernels_decoder.cu)
     message(STATUS "CUDA backend enabled (architectures: ${CMAKE_CUDA_ARCHITECTURES})")
 endif()
 
@@ -157,6 +162,9 @@ add_executable(charlm_demo examples/charlm_demo.cpp)
 target_link_libraries(charlm_demo PRIVATE engine)
 target_compile_definitions(charlm_demo PRIVATE ENGINE_REPO_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_executable(qwen3_check examples/qwen3_check.cpp)
+target_link_libraries(qwen3_check PRIVATE engine)
+
 # The performance benchmark. Not run in CI: it measures, it does not verify.
 add_executable(bench bench/bench.cpp)
 target_link_libraries(bench PRIVATE engine)
@@ -201,7 +209,9 @@ add_executable(test_engine
     tests/test_reference.cpp
     tests/test_cuda_indexing.cpp
     tests/test_cuda_parity.cpp
-    tests/test_robustness.cpp)
+    tests/test_robustness.cpp
+    tests/test_safetensors.cpp
+    tests/test_qwen3.cpp)
 target_include_directories(test_engine PRIVATE tests)
 # The fixtures are read from the source tree, not the build tree
 target_compile_definitions(test_engine PRIVATE
@@ -212,7 +222,8 @@ target_link_libraries(test_engine PRIVATE engine)
 # side, and a crash names the suite it happened in. Running test_engine with no
 # arguments still runs everything. The timeout is for the concurrency tests, whose
 # way of failing is to hang.
-foreach(suite tensor autograd nn conv transformer reference cuda_indexing cuda_parity robustness)
+foreach(suite tensor autograd nn conv transformer reference cuda_indexing cuda_parity robustness
+        safetensors qwen3)
     add_test(NAME ${suite} COMMAND test_engine ${suite})
     set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
 endforeach()

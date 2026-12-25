@@ -17,6 +17,7 @@ header — or the documents below, which are on GitHub.
 | [Design notes](https://github.com/DanielPastor05/cpp-ai-engine/blob/main/docs/DESIGN.md) | each decision with the alternative it rejected |
 | [Performance notes](https://github.com/DanielPastor05/cpp-ai-engine/blob/main/docs/PERFORMANCE.md) | every number, including the optimisations that were measured and discarded |
 | [The CUDA backend](https://github.com/DanielPastor05/cpp-ai-engine/blob/main/docs/CUDA.md) | kernels, the dispatch contract, and what is deliberately not on the GPU |
+| [A published model](https://github.com/DanielPastor05/cpp-ai-engine/blob/main/docs/QWEN3.md) | Qwen3-0.6B from its safetensors, against Transformers |
 | [Engineering log](https://github.com/DanielPastor05/cpp-ai-engine/blob/main/docs/ENGINEERING.md) | the bugs that were actually hit, with the regression test each left behind |
 
 ## Where to start
@@ -30,6 +31,7 @@ that has gone stale.
 - `engine::Tensor` — the type nearly everything returns
 - `engine::autograd` — `backward()` and `NoGradGuard`
 - `engine::nn` — layers, losses, `Sequential`
+- `engine::models::Qwen3` — a published decoder, for inference
 - `engine::cuda` — device queries, the matmul variants, occupancy
 
 `engine::detail` is excluded from this index on purpose. `Storage` and the

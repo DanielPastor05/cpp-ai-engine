@@ -275,13 +275,13 @@ jobs:
       # equivalent, which is why this job is Linux-only.
       - name: Build the fuzz targets
         run: |
-          for target in fuzz_serialize fuzz_idx; do
+          for target in fuzz_serialize fuzz_idx fuzz_safetensors; do
             clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
               -fno-omit-frame-pointer -Iinclude \
               tests/$target.cpp src/*.cpp -o $target &
           done
           wait
-          ls fuzz_serialize fuzz_idx
+          ls fuzz_serialize fuzz_idx fuzz_safetensors
 
       # Seeded with real files, so the campaign starts from something that parses
       # instead of spending its budget rediscovering the magic number. They have to
@@ -289,11 +289,14 @@ jobs:
       # anything over 64, and so the only seed the parser ever saw was an empty file.
       - name: Seed the corpora
         run: |
-          mkdir -p corpus corpus_idx
+          mkdir -p corpus corpus_idx corpus_safetensors
           cp tests/fixtures/*.bin corpus/
           printf 'CPPAIENG\x01\x00\x00\x00\x00\x00\x00\x00' > corpus/empty.bin
           printf '\x00\x00\x08\x03\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x02abcd' > corpus_idx/images
           printf '\x00\x00\x08\x01\x00\x00\x00\x03\x01\x02\x03' > corpus_idx/labels
+          cp tests/fixtures/qwen3_tiny/model.safetensors corpus_safetensors/
+          printf '\x40\x00\x00\x00\x00\x00\x00\x00{"a":{"dtype":"F32","shape":[1,2],"data_offsets":[0,8]}}        abcdefgh' \
+            > corpus_safetensors/small
 
       - name: Fuzz the weight parser
         env:
@@ -306,6 +309,11 @@ jobs:
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ./fuzz_idx -max_total_time=30 -rss_limit_mb=1024 -print_final_stats=1 corpus_idx/
+
+      - name: Fuzz the safetensors reader
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ./fuzz_safetensors -max_total_time=30 -rss_limit_mb=1024 -print_final_stats=1 corpus_safetensors/
 
   docs:
     name: Linux / docs

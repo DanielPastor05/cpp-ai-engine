@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace engine {
+
+class Tensor;
+
 namespace cuda {
 
 // ---------------------------------------------------------
@@ -28,6 +31,13 @@ bool available();
 bool enabled();
 void set_enabled(bool on);
 
+// Puts a tensor on the card and gives its host memory back, and says whether it did:
+// not without a card, nor with the backend off. For what is written once and read by
+// every step after, such as a model's weights -- the engine keeps both copies of a
+// tensor otherwise, and two of a few gigabytes is one too many. Reading the values
+// from the program still works, and brings them back.
+bool to_device(Tensor& tensor);
+
 struct DeviceInfo {
     std::string name;
     int compute_major = 0;
@@ -47,6 +57,12 @@ struct DeviceInfo {
 //
 // An optional will not compile if the caller forgets.
 std::optional<DeviceInfo> device_info();
+
+// Bytes of the card that nobody is using at the moment, this program included, and
+// zero without a card. A driver that shares the card with a desktop will lend it more
+// than it has and page the difference over PCIe, so for something large this is worth
+// asking first: running out does not look like a failure, it looks like a slow card.
+size_t free_memory();
 
 // Waits for launched kernels to finish. Only needed for measurement: the copies
 // are synchronising, so correctness never depends on this.
@@ -248,6 +264,7 @@ void copy_to_host(float* dst, const float* src, size_t elements);
 // TransferStats: those figures measure PCIe, and putting a copy that never
 // crosses it in there would stop the number meaning what it claims to.
 void copy_device_to_device(float* dst, const float* src, size_t elements);
+void zero_on_device(float* dst, size_t elements);
 
 }  // namespace detail
 

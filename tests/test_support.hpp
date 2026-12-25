@@ -143,5 +143,7 @@ void run_reference_tests();
 void run_cuda_parity_tests();
 void run_cuda_indexing_tests();
 void run_robustness_tests();
+void run_safetensors_tests();
+void run_qwen3_tests();
 
 #endif  // ENGINE_TEST_SUPPORT_HPP

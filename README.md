@@ -7,7 +7,7 @@ PyTorch**.
 [![CI](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml)
 [![API docs](https://img.shields.io/badge/API-reference-blue)](https://danielpastor05.github.io/cpp-ai-engine/)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
-![tests](https://img.shields.io/badge/tests-643%20checks-brightgreen)
+![tests](https://img.shields.io/badge/tests-720%20checks-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 No dependencies. No BLAS. The point is to implement it, not to call it.
@@ -32,6 +32,7 @@ No dependencies. No BLAS. The point is to implement it, not to call it.
 | The same run against PyTorch | **1.70× slower** (4.6 s vs 2.7 s) | PyTorch 2.11 + cuDNN, same card | fp32 both sides, TF32 off; [why](docs/PERFORMANCE.md#against-pytorch-on-the-same-card-which-is-the-number-that-counts) |
 | …and on the CPU | **2.89× slower** (17.6 s vs 6.1 s) | PyTorch on oneDNN | no BLAS here, by design — and on 12 threads against its 6 |
 | matmul 512³ on 4 cores | **3.08×** | 1 core | bit-identical regardless of thread count |
+| **Qwen3-0.6B, as published** | **100 of 100** prompts | Transformers, fp32 | same greedy ids, logits within 1e-4, perplexity 27.19 = 27.19; [how](docs/QWEN3.md) |
 
 Each baseline is a control that *provably cannot* solve its task. If one ever
 starts succeeding, the experiment is broken — not the model.
@@ -194,7 +195,7 @@ stopped the graph leaking, and the rest of the reasoning are in
 **[docs/CUDA.md](docs/CUDA.md)** and the profiling method
 **[docs/PROFILING.md](docs/PROFILING.md)**.
 
-Ten headers under `include/engine/`, all indexed in the
+Fourteen headers under `include/engine/`, all indexed in the
 [**API reference**](https://danielpastor05.github.io/cpp-ai-engine/), regenerated
 on every push to `main`.
 
@@ -222,8 +223,8 @@ engine::save_parameters(model, "model.bin");    // matched by name, shapes verif
 ```
 
 Autodiff, `NoGradGuard` for inference, LR schedulers, attention with a causal
-mask: [`examples/`](examples/) has one runnable program per area, all seven built
-and run by CI rather than pasted here. Full signatures in the
+mask: [`examples/`](examples/) has one runnable program per area, built and
+run by CI rather than pasted here, all but the one that needs 1.5 GB of weights. Full signatures in the
 [API reference](https://danielpastor05.github.io/cpp-ai-engine/).
 
 ```bash
@@ -250,6 +251,27 @@ head putting 0.94 on the position holding the answer:
 Built in six phases — tensors, autograd, layers and optimisers, CNNs,
 Transformers, CUDA — each with its own demo and its own write-up in
 [docs/](docs/).
+
+---
+
+## A published model
+
+```bash
+bash tools/download_qwen3.sh models/qwen3-0.6b
+```
+
+```cpp
+const engine::models::Qwen3 model("models/qwen3-0.6b", /*context=*/1024);
+auto cache = model.make_cache(/*slots=*/16);
+Tensor logits = model.forward(ids, lengths, cache, slots, at);   // (rows, vocab)
+```
+
+It reads the safetensors Qwen published and computes what Transformers does: the same next
+id for 100 of 100 prompts, the same 32 after each, the same perplexity to four decimals. A
+step for sixteen sequences takes 19 ms on an RTX 5070 Ti Laptop where Transformers takes
+60, and a prompt of a thousand ids takes 201 where it takes 163.
+[docs/QWEN3.md](docs/QWEN3.md) has the comparison, the two kernels it needed and what it
+does not do; [braid](https://github.com/DanielPastor05/braid) is the server on top.
 
 ---
 
@@ -339,9 +361,9 @@ Five environment knobs, no recompilation: `ENGINE_CUDA`, `ENGINE_CUDA_MIN_FLOPS`
 
 ## Testing
 
-643 checks over nine suites, on every push against **GCC, Clang,
+720 checks over eleven suites, on every push against **GCC, Clang,
 AppleClang and MSVC**, plus ASan+UBSan, ThreadSanitizer, a Debug build with
-library assertions, fuzzing campaigns against the weight and IDX parsers, and a
+library assertions, fuzzing campaigns against the weight, safetensors and IDX parsers, and a
 separate project that installs the library and consumes it.
 
 Three layers: **against PyTorch** (23 committed fixtures, 1e-5 relative); **numerical
