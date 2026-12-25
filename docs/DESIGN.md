@@ -50,9 +50,15 @@ it changes the layout of `Storage` — which is why CMake exports it as `PUBLIC`
 A library and its consumer disagreeing here would corrupt memory rather than
 fail to compile.
 
-The same split is what would make `reshape`, `transpose` and `permute` into
-views instead of copies: shape, strides and offset are already separate from
-the buffer. That has not been done.
+The same split is what makes `reshape` a view: the result shares the buffer and
+only the shape differs. `transpose` and `permute` could be views too, since the
+strides are already separate from the buffer, but they still copy: every loop in
+`src/tensor.cpp` assumes contiguous data.
+
+A shared buffer also means that writing into a tensor in place changes every view
+of it, and may change a value the graph still needs. `Storage` counts those writes,
+and `backward()` refuses to differentiate through one instead of returning the
+wrong gradient.
 
 ---
 

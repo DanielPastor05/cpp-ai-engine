@@ -6,7 +6,7 @@
     {
       "name": "default",
       "displayName": "Release, no CUDA",
-      "description": "What CI builds and what the checks are counted against: 530 of them, with no toolkit and no card required.",
+      "description": "What CI builds and what the published number of checks is counted against, with no toolkit and no card required.",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },

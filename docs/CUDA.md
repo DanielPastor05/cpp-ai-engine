@@ -11,7 +11,7 @@ ctest --test-dir build-cuda --output-on-failure   # includes CPU/GPU parity
 ```
 
 The backend is **off by default**. The engine has to keep compiling and passing
-its 534 checks on a machine with no toolkit and no card, which is what CI has;
+its whole suite on a machine with no toolkit and no card, which is what CI has;
 the GPU is an optional acceleration, not a requirement.
 
 ---
@@ -87,6 +87,10 @@ two tangled implementations and not an `#ifdef` per function. And it has a
 practical consequence: **a kernel failing to launch does not bring the program
 down**, it computes on the CPU and carries on. An engine that crashes because
 the GPU is busy is worse than one that runs slower.
+
+Running out of device memory is the exception. The buffers are reserved before the
+launch, that failure throws a `std::runtime_error`, and nothing retries it on the
+CPU: the program sees the exception, not a slower answer.
 
 That recovery path had a trap that took reasoning about the invariant to find.
 `device_write()` marks the host stale *before* the kernel launches. If the
@@ -191,7 +195,10 @@ of B per step of K and does 64 products with them:
 
 > **64 FMA against 16 shared-memory reads.** From 1:2 to 4:1 — eight times better.
 
-### The four variants
+### The four fp32 variants
+
+The two tensor-core kernels, tf32 and fp16, are the other two of the six and have
+their own section below.
 
 | Variant | What changes | FMA : shared reads |
 |---|---|---|
@@ -242,8 +249,13 @@ is inside the timed region:
 | `register` | 6 871 | 41.7% | 1.35× |
 | **`vectorized`** | **7 660** | **46.5%** | **1.21×** |
 | `tensorcore` (tf32) | 5 200 | 31.5% | 1.78× |
-| **`tensorcore-fp16`** | **9 176** | **55.6%** | **1.01×** |
-| **cuBLAS** | **9 258** | **56.1%** | — |
+| **`tensorcore-fp16`** | **9 176** | **55.6%** | not comparable |
+| **cuBLAS** (fp32) | **9 258** | **56.1%** | — |
+
+The fp16 row reaches the same figure as cuBLAS's fp32 product, which is a different
+problem: half the bits, on units that are twice as fast at it. Its fair opponent is
+cuBLAS's own fp16 product, and that has not been measured. An earlier version of
+this table put 1.01× in that cell.
 
 **46.5% of peak, 1.21× behind cuBLAS** for the best hand-written kernel. On a
 single matrix product, which is the flattering comparison — end to end on MNIST
@@ -453,7 +465,7 @@ stay on the device between steps once the optimiser updates them there.
   performance one.
 - **Kernel fusion.** Every operation is one kernel and one trip to global
   memory, and the profiler now says exactly where that costs most:
-  `grad_accumulate` runs **twenty times per training step** and holds 13.5% of
+  `grad_accumulate` runs **about fifteen times per training step** and holds 13.5% of
   GPU time, because every gradient accumulation is its own launch. PyTorch folds
   it into the backward operation that produced the gradient.
   `transpose_tiled` is another twelve launches per step.
@@ -505,7 +517,7 @@ matters:
    resident**. That measures the kernel.
 2. The cost of the transfers: the same operation with the data up there against
    the same one with a full round trip per iteration, which is what happens in a
-   training loop where the loss and the optimiser are still on the CPU.
+   training loop where the loss is still on the CPU.
 3. The measured H2D and D2H bandwidth, and the number of uploads and downloads.
 
 They are reported **separately on purpose**. In a real engine the PCIe link is

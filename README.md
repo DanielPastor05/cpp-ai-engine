@@ -7,7 +7,7 @@ PyTorch**.
 [![CI](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml)
 [![API docs](https://img.shields.io/badge/API-reference-blue)](https://danielpastor05.github.io/cpp-ai-engine/)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
-![tests](https://img.shields.io/badge/tests-534%20%2B%20651%20checks-brightgreen)
+![tests](https://img.shields.io/badge/tests-641%20checks-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 No dependencies. No BLAS. The point is to implement it, not to call it.
@@ -26,7 +26,7 @@ No dependencies. No BLAS. The point is to implement it, not to call it.
 | Shapes at random positions | **100%** (CNN, 1 683 params) | 73.3% (MLP, 1 779 params) | translation invariance |
 | Interleaved 3-class spiral | **99.3%** (MLP) | 52.7% (linear) | non-linear separability |
 | "Token after the marker" | **99.3%** (Transformer) | 17.5% (mean pooling) | chance is 16.7% |
-| **Gradient agreement with PyTorch** | **~1e-7** | — | 23 fixtures, single ops to full blocks |
+| **Gradient agreement with PyTorch** | **~1e-7** | — | 23 fixtures, single ops to full blocks; CI fails above 1e-5 |
 | MNIST training on 4 cores | **1.78×** (329 s vs 587 s) | 1 core | identical loss to the last digit |
 | MNIST training on the GPU | **3.83×** (4.6 s vs 17.6 s) | same binary, CUDA off | RTX 3060 Ti, 2k subset, same loss curve, stock settings |
 | The same run against PyTorch | **1.70× slower** (4.6 s vs 2.7 s) | PyTorch 2.11 + cuDNN, same card | fp32 both sides, TF32 off; [why](docs/PERFORMANCE.md#against-pytorch-on-the-same-card-which-is-the-number-that-counts) |
@@ -95,8 +95,9 @@ Numerical gradient checking proves internal consistency; it does not catch a
 convention that is wrong in both the forward and the backward pass.
 `tools/generate_reference.py` builds the same computation in PyTorch and
 `tests/test_reference.cpp` replays it, from `matmul` to a whole
-`TransformerBlock` and a 10-step Adam trajectory. Everything agrees to ~1e-7, and
-the fixtures are committed so CI needs no Python.
+`TransformerBlock` and a 10-step Adam trajectory. Agreement is typically
+~1e-7, CI fails above 1e-5 relative, and the fixtures are committed so it needs no
+Python.
 
 **Performance work is measured, and the measurements often disagreed with me.** A
 micro-benchmark said removing a branch from `matmul` would give 1.7×; removing it
@@ -126,7 +127,8 @@ lazily-synced device mirror, so a chain stays on the GPU and only comes back whe
 the program reads a value, asserted by counting transfers rather than assumed.
 [docs/CUDA.md](docs/CUDA.md).
 
-**Real bugs, found and fixed.** A `shared_ptr` cycle that leaked the entire
+**Real bugs, found and fixed.** Max pooling that sent gradients to the wrong pixel
+above 2²⁴ elements, because it kept an index in a `float`. A `shared_ptr` cycle that leaked the entire
 computation graph. A repeated `backward()` that multiplied gradients. A heap
 overflow AddressSanitizer caught and every test missed. Install rules that had
 never been consumed from outside the repository and were broken two ways. Each is
@@ -139,7 +141,7 @@ written up with symptom, diagnosis and fix in
 
 ```bash
 cmake --preset default && cmake --build --preset default
-ctest --preset default                         # 534 checks
+ctest --preset default                         # one process per suite
 ./build/mnist_demo                             # trains a CNN on real data
 ```
 
@@ -254,7 +256,7 @@ Transformers, CUDA — each with its own demo and its own write-up in
 ## CUDA
 
 The GPU backend is **off by default** — the engine has to keep compiling and
-passing its 534 checks on a machine with no toolkit and no card, which is what
+passing its whole suite on a machine with no toolkit and no card, which is what
 CI has.
 
 ```bash
@@ -287,7 +289,7 @@ resident, one process per kernel:
   <img alt="matmul 4096 cubed in GFLOP/s against the card's 16 489 fp32 peak: naive 898, tiled 1 178, tensorcore 5 200, register 6 871, vectorized 7 660, cuBLAS 9 258." src="docs/img/matmul-kernels.svg">
 </picture>
 
-| | `tiled` | `register` | `vectorized` | `tensorcore` (tf32) | **`tensorcore-fp16`** | cuBLAS |
+| | `tiled` | `register` | `vectorized` | `tensorcore` (tf32) | **`tensorcore-fp16`** | cuBLAS (fp32) |
 |---|---|---|---|---|---|---|
 | GFLOP/s | 1 178 | 6 871 | 7 660 | 5 200 | **9 176** | **9 258** |
 | % of fp32 peak | 7.1% | 41.7% | 46.5% | 31.5% | **55.6%** | **56.1%** |
@@ -299,9 +301,10 @@ and nowhere else.
 **The tf32 tensor-core kernel loses and the fp16 one does not.** Both are real
 WMMA, and tf32 reaches 31.5% because on consumer Ampere dense tf32 throughput is
 *the same* 16.2 TFLOP/s as fp32. Changing one thing — `__half` fragments stepping
-16 along K instead of 8 — takes the same tile to **9 176 GFLOP/s, within 1% of
-cuBLAS.** "The famous 2× needs fp16" stops being an argument and becomes two rows
-of a table. Neither is selected automatically and neither trains anything: fp16
+16 along K instead of 8 — takes the same tile to **9 176 GFLOP/s**, 1.8× the tf32
+one. "The famous 2× needs fp16" stops being an argument and becomes two rows of a
+table. **That is not a tie with cuBLAS:** the last column is cuBLAS in fp32, and
+its own fp16 product, the fair opponent, has not been measured here. Neither is selected automatically and neither trains anything: fp16
 loses *range*, which is what loss scaling exists to manage and this engine has
 none.
 
@@ -327,12 +330,12 @@ Five environment knobs, no recompilation: `ENGINE_CUDA`, `ENGINE_CUDA_MIN_FLOPS`
 
 ## Testing
 
-536 checks over nine translation units, on every push against **GCC, Clang,
+641 checks over nine suites, on every push against **GCC, Clang,
 AppleClang and MSVC**, plus ASan+UBSan, ThreadSanitizer, a Debug build with
-library assertions, a fuzzing campaign against the weight parser, and a separate
-project that installs the library and consumes it.
+library assertions, fuzzing campaigns against the weight and IDX parsers, and a
+separate project that installs the library and consumes it.
 
-Three layers: **against PyTorch** (23 committed fixtures, ~1e-7); **numerical
+Three layers: **against PyTorch** (23 committed fixtures, 1e-5 relative); **numerical
 gradient checking** against `(f(x+h) - f(x-h)) / 2h`, weighted by a non-uniform
 upstream gradient so an indexing error cannot cancel itself out; and **structural
 properties** — `col2im` asserted to be the exact adjoint of `im2col` through
@@ -370,7 +373,7 @@ no link line to export.
 
 ## API stability
 
-The version is `0.6.0` and the leading zero is doing work: **the API is not
+The version is `0.7.1` and the leading zero is doing work: **the API is not
 stable yet.** `Tensor` and its operations are settled; `nn::Module`, `optim` and
 `serialize` are settled in shape, with layers added and none changing signature;
 `cuda::` is additive. **`engine::detail` is not public** — `Storage` and
@@ -380,8 +383,7 @@ that reason.
 
 Until 1.0 a minor bump may break source compatibility. What will not happen
 silently is an operation changing its numerical result: every one is checked
-against PyTorch fixtures to ~1e-7, and a change that moved those numbers would
-fail CI first. The weight-file format carries a version field and rejects what it
+against PyTorch fixtures, and one that moved by more than 1e-5 would fail CI first. The weight-file format carries a version field and rejects what it
 does not recognise, so a checkpoint is either read correctly or refused — never
 misinterpreted.
 
@@ -391,15 +393,10 @@ misinterpreted.
 
 **This engine was written with AI assistance — Claude (Anthropic) — and
 the history is short and dense because of it.** Every commit is authored under
-my name, so `git log` will not tell you; this section is where you find out, and
-it is here for exactly that reason. What follows is what was mine and what was
-not.
-
-Earlier revisions carried a `Co-Authored-By: Claude` trailer on most commits and
-this paragraph pointed at it. The trailers were removed on 2 August 2026; the
-disclosure was not, and moving it here rather than dropping it is the whole
-point. A reader who wants the machine-readable version has this paragraph
-instead.
+my name, and `git log` is not a reliable guide to which had help: the
+`Co-Authored-By: Claude` trailers on the early ones were removed on 2 August 2026,
+and some later commits carry one again. Read this section instead, and assume it
+covers all of them. What follows is what was mine and what was not.
 
 **Mine.** The architecture and every decision that constrains it: `Tensor` as a
 handle over a shared `TensorImpl`; splitting the buffer into a `Storage` with
@@ -410,7 +407,7 @@ The decision to validate against PyTorch instead of trusting numerical gradient
 checks. Choosing what to measure, reading the measurements, and the calls that
 followed from them — including killing optimisations that turned out to be
 slower, and the ones recorded in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) as
-failures. Which of the four `matmul` kernels was worth keeping and why the
+failures. Which of the six `matmul` kernels was worth keeping and why the
 progression itself is the result.
 
 **Not mine, or not only mine.** Most of the code as typed. The register-tiled
