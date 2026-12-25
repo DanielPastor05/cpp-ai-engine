@@ -687,7 +687,7 @@ void test_parallelism() {
         },
         "an exception in a worker propagates to the splitter");
 
-    // Un rango vacio no hace nada
+    // An empty range does nothing
     size_t calls = 0;
     par::parallel_for(0, 10, [&](size_t, size_t) { ++calls; });
     check(calls == 0, "an empty range does not run the body");

@@ -201,12 +201,12 @@ void run_cuda_parity_tests() {
             size_t M, K, N;
         };
         const Case cases[] = {
-            {1, 1, 1},        // el caso degenerado
+            {1, 1, 1},        // the degenerate case
             {17, 23, 31},     // below a single tile
             {32, 32, 32},     // exactly one 32-wide tile
             {33, 65, 129},    // remainders on all three axes
             {127, 128, 129},  // around the 128 block
-            {128, 128, 128},  // exactamente un bloque
+            {128, 128, 128},  // exactly one block
             {129, 256, 257},  // more than one block, with a remainder
             {256, 260, 256},  // K a multiple of 4 but not 8: partial K tile
         };
@@ -961,7 +961,7 @@ void run_cuda_parity_tests() {
         nn::MaxPool2d pool(nn::Window2d(3, 3, 2, 0));
         Tensor plane = Tensor::randn({2, 3, 9, 9}, 0.0f, 1.0f, true);
 
-        compare("MaxPool2d 3x3 step 2 (solapado): output", [&] { return pool(plane); });
+        compare("MaxPool2d 3x3 step 2 (overlapping): output", [&] { return pool(plane); });
         compare("MaxPool2d overlapping: gradient of the input", [&] {
             plane.zero_grad();
             Tensor y = pool(plane);
@@ -1505,7 +1505,7 @@ void run_cuda_parity_tests() {
         engine::manual_seed(7);
         nn::TransformerBlock block(32, 4, 64);
         Tensor tokens = Tensor::randn({4, 12, 32}, 0.0f, 1.0f, true);
-        block(tokens).sum().backward();  // calienta: reserva parametros y espejos
+        block(tokens).sum().backward();  // warms up: allocates parameters and mirrors
 
         block.zero_grad();
         tokens.zero_grad();
