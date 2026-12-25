@@ -249,6 +249,12 @@ void test_nan_is_not_hidden() {
         check(std::isnan(zeros.matmul(bad).data()[0]), "0 x NaN is NaN in a product" + label);
         check(std::isnan(zeros.matmul(worse).data()[0]), "0 x infinity is NaN too" + label);
     }
+
+    // Nor from the suites that compare against a tolerance, which a NaN never exceeds.
+    check(difference(nan, 1.0f) == inf && difference(1.0f, nan) == inf,
+          "a NaN against a number is as far off as it gets");
+    check(difference(nan, nan) == 0.0f && difference(inf, inf) == 0.0f,
+          "and against itself, equal");
 }
 
 // ---------------------------------------------------------

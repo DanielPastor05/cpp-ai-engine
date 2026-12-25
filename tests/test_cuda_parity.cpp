@@ -22,9 +22,10 @@
 
 #ifdef ENGINE_CUDA
 
-#include <optional>
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 
 namespace {
 
@@ -98,8 +99,8 @@ void compare(const std::string& what, const std::function<Tensor()>& compute, fl
     float worst = 0.0f;
 
     for (size_t i = 0; i < want.size(); ++i) {
-        const float scale = std::max(1.0f, std::fabs(want[i]));
-        const float error = std::fabs(got[i] - want[i]) / scale;
+        const float scale = std::isfinite(want[i]) ? std::max(1.0f, std::fabs(want[i])) : 1.0f;
+        const float error = testing::difference(got[i], want[i]) / scale;
         if (error > worst) {
             worst = error;
             worst_at = i;
@@ -876,8 +877,8 @@ void run_cuda_parity_tests() {
         cuda::set_enabled(true);
         Tensor A = Tensor::randn({64, 64});
         Tensor B = Tensor::randn({64, 64});
-        A.data();  // force both onto the host before counting starts
-        B.data();
+        (void)A.data();  // force both onto the host before counting starts
+        (void)B.data();
 
         cuda::reset_transfer_stats();
         Tensor C = A.matmul(B);
@@ -1074,8 +1075,8 @@ void run_cuda_parity_tests() {
         cuda::set_enabled(true);
         Tensor A = Tensor::randn({64, 64});
         Tensor B = Tensor::randn({64, 64});
-        A.data();
-        B.data();
+        (void)A.data();
+        (void)B.data();
 
         cuda::reset_transfer_stats();
         Tensor flat = A.matmul(B).reshape({16, 256});
@@ -1445,8 +1446,8 @@ void run_cuda_parity_tests() {
         cuda::set_enabled(true);
         Tensor A = Tensor::randn({64, 64}, 0.0f, 1.0f, true);
         Tensor B = Tensor::randn({64, 64}, 0.0f, 1.0f, true);
-        A.data();
-        B.data();
+        (void)A.data();
+        (void)B.data();
 
         cuda::reset_transfer_stats();
         A.matmul(B).relu().sum().backward();
@@ -1494,6 +1495,58 @@ void run_cuda_parity_tests() {
         testing::check(identical, "accumulating two gradients gives the same bit on CPU and GPU");
     }
 
+    // --- what the suites that run without a card cannot see ---
+    {
+        cuda::set_enabled(true);
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        Tensor x({2, 3}, std::vector<float>{nan, -1.0f, 2.0f, 0.0f, 3.0f, nan}, true);
+        compare("relu: a NaN is a NaN on both", [&] { return x.relu(); });
+        compare("relu: and its gradient passes on both", [&] {
+            x.zero_grad();
+            x.relu().sum().backward();
+            return x.grad();
+        });
+
+        // The CPU skips the zeros of the left operand and the device never does.
+        const Tensor zeros({1, 2}, 0.0f);
+        const Tensor bad({2, 1}, std::vector<float>{nan, 1.0f});
+        compare("matmul: 0 x NaN is a NaN on both", [&] { return zeros.matmul(bad); });
+
+        // Above 2^24 elements the kernel used to be refused, because the winner's
+        // index no longer fitted in a float. compare() fails if nothing is launched.
+        nn::MaxPool2d pool(nn::Window2d(2, 2, 2, 0));
+        Tensor big = Tensor::randn({1, 1, 4098, 4100}, 0.0f, 1.0f, true);
+        compare("MaxPool2d above 2^24 elements: output", [&] { return pool(big); });
+        compare("MaxPool2d above 2^24 elements: gradient", [&] {
+            big.zero_grad();
+            pool(big).sum().backward();
+            return big.grad();
+        });
+    }
+    {
+        cuda::set_enabled(true);
+        const Tensor A = Tensor::randn({64, 64});
+        const Tensor B = Tensor::randn({64, 64});
+
+        const Tensor product = A.matmul(B);
+        testing::check(product.storage().resident_on_device(), "a product stays on the device");
+        const engine::Storage copy(product.storage());
+        testing::check(copy.host() == product.to_vector(),
+                       "copying a tensor that is only on the device copies its values");
+
+        const Tensor other = A.matmul(B);
+        (void)other(0, 0);
+        testing::check(other.storage().resident_on_device(),
+                       "reading an element of a const tensor leaves the device copy valid");
+
+        // kernels_launched() is what the tables of launches per step are made from.
+        nn::LayerNorm norm(64);
+        const Tensor rows = Tensor::randn({512, 64});
+        const size_t before = cuda::kernels_launched();
+        (void)norm.forward(rows);
+        testing::check(cuda::kernels_launched() - before == 1, "a LayerNorm counts as one kernel");
+    }
+
     // --- the cost of a full step, in transfers ---
     //
     // Not a check: the figure that justifies the change -- how many times a whole
@@ -1539,8 +1592,8 @@ void run_cuda_parity_tests() {
         engine::manual_seed(11);
         Tensor h0 = Tensor::randn({256, 256}, 0.0f, 0.05f, true);
         Tensor W = Tensor::randn({256, 256}, 0.0f, 0.05f, true);
-        h0.data();
-        W.data();
+        (void)h0.data();
+        (void)W.data();
 
         cuda::reset_transfer_stats();
         Tensor h = h0;

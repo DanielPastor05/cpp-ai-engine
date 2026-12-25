@@ -7,7 +7,7 @@ PyTorch**.
 [![CI](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielPastor05/cpp-ai-engine/actions/workflows/ci.yml)
 [![API docs](https://img.shields.io/badge/API-reference-blue)](https://danielpastor05.github.io/cpp-ai-engine/)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue)
-![tests](https://img.shields.io/badge/tests-641%20checks-brightgreen)
+![tests](https://img.shields.io/badge/tests-643%20checks-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 No dependencies. No BLAS. The point is to implement it, not to call it.
@@ -330,7 +330,7 @@ Five environment knobs, no recompilation: `ENGINE_CUDA`, `ENGINE_CUDA_MIN_FLOPS`
 
 ## Testing
 
-641 checks over nine suites, on every push against **GCC, Clang,
+643 checks over nine suites, on every push against **GCC, Clang,
 AppleClang and MSVC**, plus ASan+UBSan, ThreadSanitizer, a Debug build with
 library assertions, fuzzing campaigns against the weight and IDX parsers, and a
 separate project that installs the library and consumes it.

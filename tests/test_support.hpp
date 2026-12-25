@@ -19,6 +19,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,14 @@ inline void section(const std::string& title) {
     std::cout << "\n== " << title << " ==\n";
 }
 
+// |got - want|, fit to be compared with a tolerance. With a NaN on one side the plain
+// difference is a NaN, which is not greater than anything, and the check would pass.
+inline float difference(float got, float want) {
+    if (got == want || (std::isnan(got) && std::isnan(want))) return 0.0f;
+    const float d = std::fabs(got - want);
+    return std::isnan(d) ? std::numeric_limits<float>::infinity() : d;
+}
+
 // Checks the analytic gradient of `loss_fn` with respect to `input` against the
 // centred-difference approximation: (f(x+h) - f(x-h)) / 2h.
 inline void check_gradient(const std::string& what, Tensor input,
@@ -107,7 +116,9 @@ inline void check_gradient(const std::string& what, Tensor input,
         input.data()[i] = original;
 
         const float numeric = (plus - minus) / (2.0f * h);
-        max_error = std::max(max_error, std::fabs(numeric - analytic[i]));
+        // Two NaNs agree with each other and are not a gradient.
+        max_error = std::max(max_error, std::isnan(numeric) ? std::numeric_limits<float>::infinity()
+                                                            : difference(analytic[i], numeric));
     }
 
     ++g_checks;

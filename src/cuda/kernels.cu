@@ -429,7 +429,6 @@ __global__ void im2col_gather(const float* __restrict__ input, float* __restrict
 __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict__ input,
                                WindowDims d, long long n) {
     const long long K = (long long)d.channels * d.kernel_h * d.kernel_w;
-    const long long spatial = (long long)d.out_h * d.out_w;
     const long long grid_stride = (long long)blockDim.x * gridDim.x;
 
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += grid_stride) {
@@ -519,7 +518,6 @@ __global__ void maxpool_windows(const float* __restrict__ input, float* __restri
 
 __global__ void maxpool_windows_grad(const float* __restrict__ argmax, const float* __restrict__ g,
                                      float* __restrict__ dx, WindowDims d, long long n) {
-    const long long spatial = (long long)d.out_h * d.out_w;
     const long long grid_stride = (long long)blockDim.x * gridDim.x;
 
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += grid_stride) {
