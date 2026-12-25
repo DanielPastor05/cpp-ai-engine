@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include "engine/random.hpp"
 
 namespace engine {
@@ -52,6 +53,54 @@ TensorImpl::TensorImpl(const std::vector<size_t>& s, const std::vector<float>& d
             "The number of elements in data does not match the given shape.");
     }
 }
+namespace {
+
+// What keeps a node's ancestors alive: the edges, and the operands captured by
+// the closure. Both have to go through the list below, or the one left out would
+// recurse on its own.
+struct GraphEdges {
+    std::vector<std::shared_ptr<TensorImpl>> parents;
+    std::function<void(const Tensor&)> backward_fn;
+    std::vector<TensorImpl::SavedOperand> saved;
+};
+
+// The list the outermost destructor is draining, if there is one. A plain
+// pointer, so that tensors destroyed at exit do not find a dead thread_local.
+thread_local std::vector<GraphEdges>* g_releasing = nullptr;
+
+}  // namespace
+
+TensorImpl::~TensorImpl() {
+    // Leaves, and every tensor made without a graph: nothing to unwind.
+    if (parents.empty() && !backward_fn) return;
+
+    GraphEdges edges;
+    edges.parents.swap(parents);
+    edges.backward_fn.swap(backward_fn);
+    edges.saved.swap(saved);
+
+    if (g_releasing != nullptr) {
+        // Some node further down is already draining: leave this one's edges to it
+        // and return, instead of freeing them from inside its destructor.
+        g_releasing->push_back(std::move(edges));
+        return;
+    }
+
+    std::vector<GraphEdges> pending;
+    pending.push_back(std::move(edges));
+    g_releasing = &pending;
+    while (!pending.empty()) {
+        // Moved out first: destroying it may push more onto the same vector.
+        const GraphEdges next = std::move(pending.back());
+        pending.pop_back();
+    }
+    g_releasing = nullptr;
+}
+
+void TensorImpl::save_for_backward(const std::shared_ptr<TensorImpl>& operand) {
+    saved.push_back({operand, operand->storage.version()});
+}
+
 
 void TensorImpl::compute_strides() {
     strides.resize(shape.size());
@@ -513,6 +562,7 @@ void Tensor::copy_into(const Tensor& src, size_t axis, size_t start) {
     const AxisView v = axis_view(shape(), axis);
 
 #ifdef ENGINE_CUDA
+    impl_->storage.bump_version();
     // No size threshold. The alternative to a small device copy is not a cheap
     // host loop -- it is pulling the destination down, writing, and pushing it
     // back, which for a cache is the entire cache over PCIe to append one
@@ -579,6 +629,7 @@ void Tensor::copy_into_rows(const Tensor& src, size_t axis, const std::vector<si
     const AxisView v = axis_view(shape(), axis);
     // Everything between the row axis and the written axis. For a key/value
     // cache of (batch, heads, positions, head_dim) written along positions, this
+    impl_->storage.bump_version();
     // is the heads: every head of a row shares that row's offset.
     const size_t per_row = v.outer / rows;
 
@@ -662,6 +713,7 @@ void Tensor::scatter_rows(const Tensor& src, size_t axis, const std::vector<size
     const AxisView v = axis_view(shape(), axis);
     const size_t per_row = v.outer / shape()[0];
 
+    impl_->storage.bump_version();
 #ifdef ENGINE_CUDA
     if (cuda::ops::scatter_rows(storage(), src.storage(), rows, per_row, v.axis_len, count,
                                 into.data(), offsets.data(), v.inner)) {

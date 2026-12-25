@@ -198,6 +198,9 @@ Tensor Tensor::operator*(const Tensor& other) const {
     if (req_g) {
         res.impl_->parents = {impl_, other.impl_};
         Tensor self_copy = *this;
+        // Each side's gradient is computed from the other side's values.
+        if (requires_grad()) res.impl_->save_for_backward(other.impl_);
+        if (other.requires_grad()) res.impl_->save_for_backward(impl_);
         Tensor other_copy = other;
 
         res.impl_->backward_fn = [self_copy, other_copy, broadcast,
@@ -254,6 +257,9 @@ Tensor Tensor::operator/(const Tensor& other) const {
     if (req_g) {
         res.impl_->parents = {impl_, other.impl_};
         Tensor self_copy = *this;
+        // The divisor is read by both gradients, the numerator only by its own.
+        res.impl_->save_for_backward(other.impl_);
+        if (other.requires_grad()) res.impl_->save_for_backward(impl_);
         Tensor other_copy = other;
 
         res.impl_->backward_fn = [self_copy, other_copy, broadcast,
@@ -569,7 +575,7 @@ Tensor Tensor::matmul(const Tensor& B) const {
 
         C.impl_->backward_fn = [self_copy, B_copy](const Tensor& grad_out) mutable {
             // The same formulas as in 2D, applied to each matrix in the batch:
-            // dL/dA = dL/dC x B^T   y   dL/dB = A^T x dL/dC.
+            // dL/dA = dL/dC x B^T   and   dL/dB = A^T x dL/dC.
             // If an operand was shared with the whole batch, its gradient is the
             // sum of each element's contribution.
             if (self_copy.requires_grad()) {
@@ -578,6 +584,8 @@ Tensor Tensor::matmul(const Tensor& B) const {
                     dA.shape() == self_copy.shape() ? dA : fold_leading(dA, self_copy.shape()));
             }
             if (B_copy.requires_grad()) {
+        if (requires_grad()) C.impl_->save_for_backward(B.impl_);
+        if (B.requires_grad()) C.impl_->save_for_backward(impl_);
                 Tensor dB = self_copy.transpose().matmul(grad_out);
                 B_copy.add_grad(dB.shape() == B_copy.shape() ? dB
                                                              : fold_leading(dB, B_copy.shape()));
