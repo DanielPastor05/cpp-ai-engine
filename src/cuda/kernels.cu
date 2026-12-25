@@ -442,7 +442,7 @@ __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict
         // valid, so no divisibility check is needed.
         const long long hp = h + d.padding;
         const long long wp = w + d.padding;
-        long long oh_lo = (hp - d.kernel_h + d.stride) / d.stride;  // techo de (hp-kH+1)/stride
+        long long oh_lo = (hp - d.kernel_h + d.stride) / d.stride;  // ceil((hp-kH+1)/stride)
         long long ow_lo = (wp - d.kernel_w + d.stride) / d.stride;
         if (oh_lo < 0) oh_lo = 0;
         if (ow_lo < 0) ow_lo = 0;
@@ -469,8 +469,8 @@ __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict
 // Max pooling
 // ---------------------------------------------------------
 //
-// The forward saves, alongside the maximum, the flat index of the pixel that
-// won it: that is all the backward pass needs, and it uses the CPU path's
+// The forward saves, alongside the maximum, the winner's offset inside its
+// window: that is all the backward pass needs, and it uses the CPU path's
 // tie-break -- the first in traversal order wins, because the comparison is
 // strict.
 //
@@ -491,7 +491,7 @@ __global__ void maxpool_windows(const float* __restrict__ input, float* __restri
         const long long b = i / (spatial * d.channels);
 
         float best = -INFINITY;
-        long long best_idx = 0;
+        int best_offset = 0;
         bool found = false;
 
         for (int ki = 0; ki < d.kernel_h; ++ki) {
@@ -506,13 +506,13 @@ __global__ void maxpool_windows(const float* __restrict__ input, float* __restri
                 // Strict, not >=: on a tie the first one wins, exactly as on the CPU.
                 if (!found || v > best) {
                     best = v;
-                    best_idx = idx;
+                    best_offset = ki * d.kernel_w + kj;
                     found = true;
                 }
             }
         }
         out[i] = best;
-        argmax[i] = (float)best_idx;
+        argmax[i] = (float)best_offset;
     }
 }
 
@@ -539,9 +539,11 @@ __global__ void maxpool_windows_grad(const float* __restrict__ argmax, const flo
         float acc = 0.0f;
         for (long long oh = oh_lo; oh <= oh_hi; ++oh) {
             for (long long ow = ow_lo; ow <= ow_hi; ++ow) {
+            const long long ki = hp - oh * d.stride;
                 const long long out_idx = ((b * d.channels + c) * d.out_h + oh) * d.out_w + ow;
+                const long long kj = wp - ow * d.stride;
                 // Only adds if this window chose precisely this pixel.
-                if ((long long)argmax[out_idx] == i) acc += g[out_idx];
+                if ((long long)argmax[out_idx] == ki * d.kernel_w + kj) acc += g[out_idx];
             }
         }
         dx[i] = acc;
@@ -1247,10 +1249,9 @@ bool maxpool(const Storage& input, Storage& out, Storage& argmax, const WindowSh
     if (input.size() != s.batch * s.channels * s.height * s.width) return false;
     if (out.size() != s.batch * s.channels * s.out_h * s.out_w) return false;
     if (argmax.size() != out.size()) return false;
-    // The index travels as a float, which only represents integers exactly up to
-    // 2^24. Above that size the rounding would pick a different pixel, so the
-    // dispatch is refused and the CPU takes it.
-    if (input.size() > (size_t{1} << 24)) return false;
+    // The offset travels as a float, exact up to 2^24: a kernel would have to be
+    // 4096x4096 to reach it.
+    if (s.kernel_h * s.kernel_w > (size_t{1} << 24)) return false;
 
     const long long n = (long long)out.size();
     maxpool_windows<<<grid_for(n), kBlock>>>(input.device(), out.device_write(),
@@ -1274,7 +1275,7 @@ bool maxpool_backward(const Storage& argmax, const Storage& grad_out, Storage& d
     if (dx.size() != s.batch * s.channels * s.height * s.width) return false;
     if (grad_out.size() != s.batch * s.channels * s.out_h * s.out_w) return false;
     if (argmax.size() != grad_out.size()) return false;
-    if (dx.size() > (size_t{1} << 24)) return false;
+    if (s.kernel_h * s.kernel_w > (size_t{1} << 24)) return false;
 
     const long long n = (long long)dx.size();
     maxpool_windows_grad<<<grid_for(n), kBlock>>>(argmax.device(), grad_out.device(),
