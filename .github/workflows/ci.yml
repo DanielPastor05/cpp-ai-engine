@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     name: ${{ matrix.name }}
@@ -42,7 +46,15 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Run the tests
-        run: ctest --test-dir build --build-config Release --output-on-failure
+        run: ctest --test-dir build --build-config Release --output-on-failure --parallel 4
+
+      # The number of checks was in five places with four different values. Now it
+      # is in the two READMEs, and this compares them with what the binary prints.
+      - name: The published number of checks is the real one
+        if: matrix.name == 'Linux / GCC'
+        env:
+          ENGINE_TEST_BINARY: build/test_engine
+        run: python3 -m unittest discover -s tests
 
       - name: Run the examples
         shell: bash
@@ -80,7 +92,7 @@ jobs:
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           ASAN_OPTIONS: detect_leaks=1
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4
 
       - name: Examples under the sanitizers
         env:
@@ -110,7 +122,7 @@ jobs:
         env:
           ENGINE_NUM_THREADS: 4
           TSAN_OPTIONS: halt_on_error=1
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4
 
   cuda:
     name: Linux / CUDA (build and tests without a GPU)
@@ -158,7 +170,7 @@ jobs:
       # test_cuda_indexing, which replays the kernels' index arithmetic on the
       # CPU.
       - name: Run the tests (no GPU, so parity is skipped)
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4
 
       # The packaging job below covers the CPU build, and would never have found
       # this: `engine` is a static library, so CUDA_RUNTIME_LIBRARY Static
@@ -194,7 +206,7 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Run the tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4
 
   package:
     name: Linux / install and consume from outside
@@ -241,46 +253,59 @@ jobs:
         run: ./_consumer/package_test
 
   fuzz:
-    name: Linux / fuzz the weight parser
+    name: Linux / fuzz the file parsers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # A weight file is the only input this engine takes that does not come from
-      # its own API, and it is a thing people download. Its header carries three
-      # 32-bit sizes that get allocated on, and until recently the element count
-      # was a product of 64-bit dimensions accumulated into a size_t with no
-      # overflow check -- two dimensions of 2^32 wrapped to zero and the tensor
-      # loaded empty while its shape claimed 2^64 elements, silently.
+      # Weight files and IDX datasets are the inputs this engine takes that do not
+      # come from its own API, and both are things people download. A weight file's
+      # header carries three 32-bit sizes that get allocated on, and its element
+      # count was once a product accumulated into a size_t with no overflow check:
+      # two dimensions of 2^32 wrapped to zero and the tensor loaded empty while its
+      # shape claimed 2^64 elements, silently. The IDX loader believed its header
+      # outright, and sixteen bytes could ask it for four billion images.
       #
-      # tests/test_nn.cpp pins the cases that were reasoned out. This looks for
-      # the ones nobody thought of.
+      # tests/test_nn.cpp and tests/test_robustness.cpp pin the cases that were
+      # reasoned out. This looks for the ones nobody thought of.
       #
       # Sixty seconds, not an overnight campaign: this is a regression gate on a
       # parser of a few hundred lines, and a long run belongs on a schedule
       # rather than in front of every push. libFuzzer needs clang; MSVC has no
       # equivalent, which is why this job is Linux-only.
-      - name: Build the fuzz target
+      - name: Build the fuzz targets
         run: |
-          clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
-            -fno-omit-frame-pointer -Iinclude \
-            tests/fuzz_serialize.cpp src/*.cpp -o fuzz_serialize
+          for target in fuzz_serialize fuzz_idx; do
+            clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
+              -fno-omit-frame-pointer -Iinclude \
+              tests/$target.cpp src/*.cpp -o $target &
+          done
+          wait
+          ls fuzz_serialize fuzz_idx
 
-      # Seeded with a real checkpoint, so the campaign starts from something that
-      # parses instead of spending its budget rediscovering the magic number.
-      - name: Seed the corpus
+      # Seeded with real files, so the campaign starts from something that parses
+      # instead of spending its budget rediscovering the magic number. They have to
+      # be small: the seed used to be a trained CNN of 828 KB, the target discards
+      # anything over 64, and so the only seed the parser ever saw was an empty file.
+      - name: Seed the corpora
         run: |
-          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target mnist_demo --parallel
-          mkdir -p corpus
-          ./build/mnist_demo > /dev/null
-          cp mnist_cnn.bin corpus/ 2>/dev/null || true
+          mkdir -p corpus corpus_idx
+          cp tests/fixtures/*.bin corpus/
           printf 'CPPAIENG\x01\x00\x00\x00\x00\x00\x00\x00' > corpus/empty.bin
+          printf '\x00\x00\x08\x03\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x02abcd' > corpus_idx/images
+          printf '\x00\x00\x08\x01\x00\x00\x00\x03\x01\x02\x03' > corpus_idx/labels
 
-      - name: Fuzz
+      - name: Fuzz the weight parser
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ./fuzz_serialize -max_total_time=60 -print_final_stats=1 corpus/
+
+      # The memory limit is the point: a header that asks for gigabytes has to be
+      # refused before anything is allocated for it.
+      - name: Fuzz the IDX loaders
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ./fuzz_idx -max_total_time=30 -rss_limit_mb=1024 -print_final_stats=1 corpus_idx/
 
   docs:
     name: Linux / docs
@@ -321,6 +346,11 @@ jobs:
       # people to ignore a red CI. So the blocking half is the half that cannot
       # flake, and tools/check_perf.py does the re-measuring where the numbers
       # were taken.
+      # The judging half of tools/check_perf.py, which needs no GPU, and the version
+      # number, which had three values at once.
+      - name: Tests of the tooling
+        run: python3 -m unittest discover -s tests
+
       - name: Published numbers match docs/performance.json
         run: python3 tools/claimcheck.py --claims docs/performance.json --root .
 
@@ -408,7 +438,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # "524 checks" is a number with no meaning attached until somebody says
+      # A count of checks is a number with no meaning attached until somebody says
       # what fraction of the engine they actually reach.
       #
       # gcovr rather than lcov: lcov 2.x, which is what the runners now ship,
@@ -441,7 +471,7 @@ jobs:
           cmake --build build --parallel
 
       - name: Run the tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel 4
 
       # Only the library counts. Measuring coverage of the tests themselves
       # would inflate the number while saying nothing about the engine.
