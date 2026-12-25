@@ -27,9 +27,14 @@ namespace {
 #endif
 
 // float32 accumulates in a different order in PyTorch than here, so exact
-// equality is neither reachable nor desirable. 1e-4 absolute, on values of order
-// one, leaves ample room to catch a derivative that was written wrongly.
-constexpr float kTolerance = 1e-4f;
+// equality is neither reachable nor desirable. The bound is relative to the
+// largest value in the tensor, and absolute below one.
+//
+// The worst case measured with GCC and with MSVC is 5.7e-7, so this is a little
+// over ten times what is observed, which leaves room for compilers that contract
+// a * b + c into one rounding. It was 1e-4, a thousand times the ~1e-7 the README
+// quotes: a change that lost three digits of agreement would have passed.
+constexpr float kTolerance = 1e-5f;
 
 using Fixture = std::map<std::string, Tensor>;
 
@@ -45,7 +50,7 @@ Fixture load(const std::string& name) {
 const Tensor& get(const Fixture& fixture, const std::string& key) {
     auto it = fixture.find(key);
     if (it == fixture.end()) {
-        throw std::runtime_error("El fixture does not contain '" + key + "'.");
+        throw std::runtime_error("The fixture does not contain '" + key + "'.");
     }
     return it->second;
 }
@@ -55,14 +60,17 @@ const Tensor& get(const Fixture& fixture, const std::string& key) {
 void check_matches(const Tensor& actual, const Tensor& expected, const std::string& what,
                    float tolerance = kTolerance) {
     if (actual.shape() != expected.shape()) {
-        check(false, what + " (forma " + actual.shape_str() + ", PyTorch da " +
+        check(false, what + " (shape " + actual.shape_str() + ", PyTorch gives " +
                          expected.shape_str() + ")");
         return;
     }
     float max_diff = 0.0f;
+    float scale = 1.0f;
     for (size_t i = 0; i < actual.size(); ++i) {
         max_diff = std::max(max_diff, std::fabs(actual.data()[i] - expected.data()[i]));
+        scale = std::max(scale, std::fabs(expected.data()[i]));
     }
+    max_diff /= scale;
     ++g_checks;
     if (max_diff <= tolerance) {
         std::cout << "  [ ok ] " << what << " (largest deviation " << std::scientific
@@ -401,7 +409,7 @@ void test_optimizer_trajectories() {
             (diff * diff).mean().backward();
             opt.step();
             check_matches(w, get(f, "step." + std::to_string(step)),
-                          "Adam: step " + std::to_string(step), 2e-4f);
+                          "Adam: step " + std::to_string(step));
         }
     }
     {
@@ -416,7 +424,7 @@ void test_optimizer_trajectories() {
             (diff * diff).mean().backward();
             opt.step();
             check_matches(w, get(f, "step." + std::to_string(step)),
-                          "SGD with momentum: step " + std::to_string(step), 2e-4f);
+                          "SGD with momentum: step " + std::to_string(step));
         }
     }
 }

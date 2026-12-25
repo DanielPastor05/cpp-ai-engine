@@ -157,9 +157,9 @@ void test_positional_encoding() {
     const float slow = std::fabs(pe(3, 4) - pe(0, 4));
     check(slow < fast, "the high dimensions use lower frequencies");
 
-    // Determinista y sin gradiente
+    // Deterministic and without a gradient
     Tensor pe2 = nn::positional_encoding(4, 6);
-    check_close(pe2(2, 3), pe(2, 3), "positional_encoding es determinista");
+    check_close(pe2(2, 3), pe(2, 3), "positional_encoding is deterministic");
     check(!pe.requires_grad(), "the positional encoding is not a trainable parameter");
 
     check_throws([&] { (void)nn::positional_encoding(0, 4); }, "a zero length throws");
@@ -189,7 +189,7 @@ void test_multihead_and_block() {
 
     check_throws([&] { (void)nn::MultiHeadAttention(8, 3); },
                  "a d_model not divisible by the heads throws");
-    check_throws([&] { (void)nn::MultiHeadAttention(8, 0); }, "cero cabezas throws");
+    check_throws([&] { (void)nn::MultiHeadAttention(8, 0); }, "zero heads throws");
     check_throws([&] { (void)mha(Tensor::randn({2, 5, 4})); }, "MHA with the wrong d_model throws");
     check_throws([&] { (void)mha(Tensor::randn({5, 8})); }, "MHA with a 2D input throws");
 

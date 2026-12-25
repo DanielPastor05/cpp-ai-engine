@@ -494,9 +494,8 @@ gradiente es un valor temporal del recorrido, y conservarlo haría que un segund
 ## ✅ Pruebas
 
 La suite cubre tensores, autograd, capas densas, convoluciones,
-atención y optimizadores con **524 comprobaciones** (612 al compilar con
-`-DENGINE_CUDA=ON` sobre una máquina con tarjeta, que añade las de paridad
-CPU/GPU), y se ejecutan en CI sobre GCC, Clang, AppleClang y MSVC, más
+atención y optimizadores con **643 comprobaciones** (más las de paridad CPU/GPU al compilar
+con `-DENGINE_CUDA=ON` sobre una máquina con tarjeta), y se ejecutan en CI sobre GCC, Clang, AppleClang y MSVC, más
 AddressSanitizer, UBSan, ThreadSanitizer y una compilación en Debug. El grueso
 de la verificación de autograd es una **comprobación
 numérica de gradientes** por diferencias centradas, que compara cada derivada

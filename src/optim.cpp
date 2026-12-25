@@ -259,14 +259,18 @@ WarmupCosineLR::WarmupCosineLR(Optimizer& optimizer, size_t warmup_epochs, size_
     if (warmup_epochs >= total_epochs) {
         throw std::invalid_argument("The warm-up must be shorter than the total number of epochs.");
     }
+    // The other schedules start at the base rate, which the optimiser already
+    // has. This one does not, and without this the first epoch ran at full rate.
+    // compute() is virtual and the base constructor cannot call it.
+    optimizer_.set_learning_rate(WarmupCosineLR::compute(0));
 }
 
 float WarmupCosineLR::compute(size_t epoch) const {
     if (epoch < warmup_epochs_) {
-        // A linear ramp spread over warmup_epochs steps: after the last one, epoch
-        // `warmup_epochs` already falls in the cosine branch with t = 0, which is
-        // exactly the base learning rate.
-        return base_lr_ * static_cast<float>(epoch) / static_cast<float>(warmup_epochs_);
+        // A linear ramp of warmup_epochs steps, none of them zero: an epoch at rate
+        // zero trains nothing. The next one, epoch `warmup_epochs`, falls in the
+        // cosine branch with t = 0, which is exactly the base learning rate.
+        return base_lr_ * static_cast<float>(epoch + 1) / static_cast<float>(warmup_epochs_ + 1);
     }
     const float t = static_cast<float>(epoch - warmup_epochs_) /
                     static_cast<float>(total_epochs_ - warmup_epochs_);

@@ -114,8 +114,8 @@ void backward(Tensor& root_tensor) {
         if (root_impl->storage.size() != 1) {
             throw std::runtime_error(
                 "An implicit backward() is only allowed on a scalar; the root tensor has "
-                "forma " +
-                root_tensor.shape_str() + ". Usa backward(grad_output).");
+                "shape " +
+                root_tensor.shape_str() + ". Use backward(grad_output).");
         }
         root_impl->grad = std::make_shared<TensorImpl>(root_impl->shape, 1.0f, false);
     }
@@ -150,6 +150,13 @@ void backward(Tensor& root_tensor) {
         const auto& node = *it;
         // A node with no accumulated gradient propagates nothing (dead branch).
         if (node->backward_fn && node->grad) {
+            for (const TensorImpl::SavedOperand& operand : node->saved) {
+                if (operand.impl->storage.version() == operand.version) continue;
+                throw std::runtime_error(
+                    "backward() needs the values of a tensor that was overwritten in place after "
+                    "the forward pass read them (copy_into, copy_into_rows or scatter_rows). "
+                    "Write into a copy, or call backward() first.");
+            }
             node->backward_fn(Tensor::from_impl(node->grad));
             if (node != root_impl) node->grad = nullptr;
         }

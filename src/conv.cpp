@@ -7,6 +7,7 @@
 #include <limits>
 
 #include <algorithm>
+#include <cstdint>
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
@@ -379,8 +380,15 @@ Tensor MaxPool2d::forward(const Tensor& input) {
     const size_t oW = window_.out_w(W);
 
     Tensor out({N, C, oH, oW}, 0.0f, false);
-    // The winning position of each window, in flat input indices: it is the only
-    // thing the backward pass needs saved.
+    // The winning position of each window, as an offset **inside the window**
+    // (i * kernel_w + j): it is the only thing the backward pass needs saved, and
+    // the window's own coordinates give back the pixel.
+    //
+    // It used to be the flat index into the input, which a float only holds
+    // exactly up to 2^24. Past that, an odd index rounded to its even neighbour,
+    // the gradient went to the wrong pixel, and a winner in the last position was
+    // written one past the end of the buffer. An offset is never larger than the
+    // kernel, so there is no size at which it stops being exact.
     //
     // It goes in a Tensor rather than a vector<size_t> so it can stay on the
     // device. With the index on the host this layer broke the chain right between
@@ -413,7 +421,7 @@ Tensor MaxPool2d::forward(const Tensor& input) {
                 for (size_t oh = 0; oh < oH; ++oh) {
                     for (size_t ow = 0; ow < oW; ++ow) {
                         float best = -std::numeric_limits<float>::infinity();
-                        size_t best_idx = 0;
+                        size_t best_offset = 0;
                         bool found = false;
 
                         for (size_t i = 0; i < window_.kernel_h; ++i) {
@@ -431,7 +439,7 @@ Tensor MaxPool2d::forward(const Tensor& input) {
                                                    static_cast<size_t>(w);
                                 if (!found || src[idx] > best) {
                                     best = src[idx];
-                                    best_idx = idx;
+                                    best_offset = i * window_.kernel_w + j;
                                     found = true;
                                 }
                             }
@@ -439,7 +447,7 @@ Tensor MaxPool2d::forward(const Tensor& input) {
 
                         const size_t out_idx = ((n * C + c) * oH + oh) * oW + ow;
                         dst[out_idx] = best;
-                        am[out_idx] = static_cast<float>(best_idx);
+                        am[out_idx] = static_cast<float>(best_offset);
                     }
                 }
             }
@@ -460,10 +468,24 @@ Tensor MaxPool2d::forward(const Tensor& input) {
             const float* ENGINE_RESTRICT a = argmax.data();
             const float* ENGINE_RESTRICT g = grad_out.data();
             float* ENGINE_RESTRICT d = dX.data();
-            // The += is necessary: with a stride smaller than the kernel, two
-            // overlapping windows may have chosen the same pixel.
-            for (size_t i = 0; i < argmax.size(); ++i) {
-                d[static_cast<size_t>(a[i])] += g[i];
+            // 32 bits: there is one division per window, and the 64-bit one is slow.
+            const uint32_t kernel_w = static_cast<uint32_t>(shape.kernel_w);
+            const size_t planes = shape.batch * shape.channels;
+            size_t out_idx = 0;
+            for (size_t p = 0; p < planes; ++p) {
+                float* ENGINE_RESTRICT plane = d + p * shape.height * shape.width;
+                for (size_t oh = 0; oh < shape.out_h; ++oh) {
+                    for (size_t ow = 0; ow < shape.out_w; ++ow, ++out_idx) {
+                        const uint32_t offset = static_cast<uint32_t>(a[out_idx]);
+                        // The sum before the subtraction: the winner is always a
+                        // real pixel, so this never goes below zero.
+                        const size_t h = oh * shape.stride + offset / kernel_w - shape.padding;
+                        const size_t w = ow * shape.stride + offset % kernel_w - shape.padding;
+                        // The += is necessary: with a stride smaller than the kernel,
+                        // two overlapping windows may have chosen the same pixel.
+                        plane[h * shape.width + w] += g[out_idx];
+                    }
+                }
             }
         }
         input_copy.add_grad(dX);

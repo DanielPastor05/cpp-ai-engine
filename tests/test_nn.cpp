@@ -198,8 +198,8 @@ void test_activations() {
     check(s.data()[4] > 0.5f && s.data()[4] < 1.0f, "sigmoid of a positive falls in (0.5, 1)");
     // Stability at the extremes: without the branched computation, exp() would overflow
     Tensor extreme({2}, {-100.0f, 100.0f});
-    check_close(sig(extreme).data()[0], 0.0f, "sigmoid es estable en -100");
-    check_close(sig(extreme).data()[1], 1.0f, "sigmoid es estable en +100");
+    check_close(sig(extreme).data()[0], 0.0f, "sigmoid is stable at -100");
+    check_close(sig(extreme).data()[1], 1.0f, "sigmoid is stable at +100");
 
     nn::Tanh th;
     check_close(th(x).data()[2], 0.0f, "tanh(0) == 0");
@@ -300,9 +300,9 @@ void test_named_parameters() {
 }
 
 void test_clip_and_schedulers() {
-    section("optim: recorte de gradient y planificadores");
+    section("optim: gradient clipping and schedulers");
 
-    // Recorte
+    // Clipping
     Tensor a({2}, {3.0f, 4.0f}, true);  // norma 5
     (a * 1.0f).sum().backward();        // gradiente (1, 1) -> norma sqrt(2)
     float norm = optim::clip_grad_norm({a}, 10.0f);
@@ -329,7 +329,7 @@ void test_clip_and_schedulers() {
 
     check_throws([&] { (void)optim::clip_grad_norm({a}, 0.0f); }, "a non-positive max_norm throws");
 
-    // Planificadores
+    // Schedulers
     Tensor w({1}, std::vector<float>{0.0f}, true);
     optim::SGD opt({w}, 1.0f);
 
@@ -353,8 +353,9 @@ void test_clip_and_schedulers() {
 
     optim::SGD opt3({w}, 1.0f);
     optim::WarmupCosineLR warm(opt3, 3, 10, 0.0f);
+    check_close(opt3.learning_rate(), 0.25f, "the warm-up applies from construction");
     warm.step();
-    check(opt3.learning_rate() < 0.5f, "during warm-up the lr is low");
+    check_close(opt3.learning_rate(), 0.5f, "and climbs linearly");
     warm.step();
     warm.step();
     check_close(opt3.learning_rate(), 1.0f, "when the warm-up ends it reaches the base", 1e-3f);

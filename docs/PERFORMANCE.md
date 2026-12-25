@@ -68,6 +68,10 @@ Measured on the real example rather than on synthetic data:
 | Hoisted + `restrict`, no branch | 18.7 s |
 | Hoisted + `restrict`, with branch | **15.9 s** |
 
+Since then the product counts the zeros in A first, and takes the loop with the branch
+only when a quarter of them are. It also takes the one without when B holds a NaN or an
+infinity, because skipping `0 x NaN` hides it.
+
 ### The branch is also why register tiling does not pay, which took a while to see
 
 The loop above writes into `c_row[j]`, so C is loaded from memory and stored back
@@ -316,20 +320,25 @@ CNN, on one CPU core with no BLAS. That is the number Phase 6 has to beat.
 ## Making the GPU actually win
 
 For a long stretch this backend was well built and pointless: 620 parity checks,
-four matmul variants, gradients verified against the CPU bit for bit — and MNIST
+four matmul variants, gradients verified against the CPU to a tolerance of 1e-5 — and MNIST
 trained **slower with a card than without one**, 19.5 s against 18.4.
 
-It now trains in **4.0 s against 24.1 s: 6.03×**, on the same 2 000-image subset,
+When that was fixed it trained in **4.0 s against 24.1 s: 6.03×**, on the same 2 000-image subset,
 same twelve epochs, same final accuracy (94.4% against 94.6%, and the loss curves
 agree to four decimals) — and with no environment variables set, which was not
 true of any measurement in this document before it. One training step, batch 64,
 went from 40.2 ms to 9.99 ms while the CPU stayed at 69.9.
 
+**The current figures are 4.6 s against 17.6 s, 3.83×.** They were re-measured on 4
+August 2026, after the host buffer pool made the CPU side faster, and they are what
+the README and `docs/performance.json` carry. This section keeps the ones that
+belong to the change it describes.
+
 > **This paragraph originally said "4.3 s against 23.5 s: 5.5×"** — and so did
 > three other places in this document, one in `docs/CUDA.md`, the v0.6.0 release
 > page, and the repository's one-line description on GitHub. Not one of those
-> figures was ever a value in `docs/performance.json`, which has carried 24.1 for
-> the CPU since the file was created. The flagship document contradicted the
+> figures was ever a value in `docs/performance.json`, which carried 24.1 for the
+> CPU from the day the file was created until the re-measurement above. The flagship document contradicted the
 > flagship claim for as long as both existed.
 >
 > `tools/claimcheck.py` did not catch it, and its own header says why: it checks
@@ -546,7 +555,7 @@ on the device between steps once the optimiser updates them there.
 
 ### Against PyTorch, on the same card, which is the number that counts
 
-Everything above compares the engine to itself. "6.03× faster on the GPU than on
+Everything above compares the engine to itself. "3.83× faster on the GPU than on
 the CPU" does not say the GPU path is fast — it says the CPU path is slow, and a
 reader has no way to calibrate it. So `tools/bench_pytorch.py` trains the same
 network on the same card: same subset read from the same IDX files, same two
@@ -683,11 +692,18 @@ thermally biased by up to 1.6× and the tf32 row measured 1.9 s cold and 2.5 s
 warm on the same build the same afternoon; 25% on CPU wall clock; 10% on the
 isolated matmul rows, which is what the one-process-per-kernel harness buys.
 
-And it will not fail on **uniform** drift. A regression in one of this engine's
-kernels cannot also slow PyTorch down, so when every row moves the same way the
-finding is about the machine, not the code, and it says so instead. What still
-fails is one row moving while its neighbours do not, which is what a real
-regression looks like.
+And it will not fail when **the machine** is what moved. Every row this engine
+implements has a control on the same device that it does not: PyTorch for MNIST,
+cuBLAS for the matrix products. A regression here cannot slow those down, so a row
+out of tolerance is forgiven only if its control moved with it, by as much. Without
+the control nothing is forgiven.
+
+The first version of that rule was wrong. It forgave any drift as long as no other
+row had moved the *opposite* way, which includes one kernel losing half its speed
+while everything else holds still: the case it existed to catch. It also compared
+seconds with GFLOP/s without flipping the sign, and asked for the cuBLAS row with a
+flag the benchmark does not have, so that row had never been re-measured. The
+judging half is a pure function now, and `tests/test_check_perf.py` runs it in CI.
 
 ### What this cost to find
 

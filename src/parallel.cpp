@@ -2,6 +2,7 @@
 #include "engine/detail/env.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdlib>
 #include <exception>
@@ -47,20 +48,36 @@ public:
         return pool;
     }
 
-    size_t size() const { return workers_.size() + 1; }
+    // Atomic because any caller may ask while another one resizes.
+    size_t size() const { return size_.load(std::memory_order_relaxed); }
 
     void resize(size_t threads) {
+        if (g_inside_region) {
+            // The thread asking is the one the resize would have to wait for.
+            throw std::logic_error("set_num_threads cannot run inside a parallel region.");
+        }
         if (threads == 0) threads = 1;
+        // Waits for whatever job is running: its chunks belong to these workers.
+        const std::lock_guard<std::mutex> job(job_mutex_);
         if (threads == size()) return;
 
         stop_workers();
         for (size_t i = 0; i + 1 < threads; ++i) {
             workers_.emplace_back([this] { worker_loop(); });
         }
+        size_.store(threads, std::memory_order_relaxed);
     }
 
     // Splits [0, count) into `chunks` contiguous pieces and waits for them.
-    void run(size_t count, size_t chunks, const std::function<void(size_t, size_t)>& body) {
+    //
+    // Returns false, having done nothing, if another thread's job is using the
+    // pool. There is one job slot, and a second caller writing into it would lose
+    // the first one's chunks. Refusing rather than queueing: the caller has a
+    // core of its own and running inline puts it to work, where waiting would not.
+    bool run(size_t count, size_t chunks, const std::function<void(size_t, size_t)>& body) {
+        const std::unique_lock<std::mutex> job(job_mutex_, std::try_to_lock);
+        if (!job.owns_lock()) return false;
+
         std::unique_lock<std::mutex> lock(mutex_);
 
         body_ = &body;
@@ -85,6 +102,7 @@ public:
 
         // An exception in a worker is rethrown on the thread that split the work
         if (error) std::rethrow_exception(error);
+        return true;
     }
 
 private:
@@ -158,7 +176,12 @@ private:
         g_inside_region = was_inside;
     }
 
+    // Held for the whole of a job, and by resize(). Always taken before mutex_,
+    // which guards the fields below and is only ever held for a few instructions.
+    std::mutex job_mutex_;
+
     std::vector<std::thread> workers_;
+    std::atomic<size_t> size_{1};
     std::mutex mutex_;
     std::condition_variable work_ready_;
     std::condition_variable work_done_;
@@ -205,7 +228,7 @@ void parallel_for(size_t count, size_t min_per_thread,
     const size_t by_size = count / min_per_thread;
     const size_t chunks = std::max<size_t>(2, std::min(threads * 4, by_size));
 
-    Pool::instance().run(count, chunks, body);
+    if (!Pool::instance().run(count, chunks, body)) body(0, count);
 }
 
 }  // namespace parallel

@@ -139,7 +139,7 @@ int main() {
 
         nn::TransformerBlock block(128, 4, 256);
         Tensor tokens = Tensor::randn({16, 32, 128}, 0.0f, 1.0f, true);
-        row("TransformerBlock(128, 4 cabezas) (16,32,128)", time_op([&] {
+        row("TransformerBlock(128, 4 heads) (16,32,128)", time_op([&] {
                 block.zero_grad();
                 block(tokens).sum().backward();
             }));
@@ -169,9 +169,9 @@ int main() {
             engine::autograd::NoGradGuard no_grad;
             Tensor out = block(tokens);
         });
-        row("TransformerBlock construyendo grafo", with_graph);
-        row("TransformerBlock bajo NoGradGuard", without,
-            "x" + std::to_string(with_graph / without).substr(0, 4) + " mas rapido");
+        row("TransformerBlock building the graph", with_graph);
+        row("TransformerBlock under NoGradGuard", without,
+            "x" + std::to_string(with_graph / without).substr(0, 4) + " faster");
     }
 
     section("scaling with thread count");

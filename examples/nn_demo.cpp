@@ -65,7 +65,7 @@ float train(const std::string& title, optim::Optimizer& opt, nn::Sequential& mod
         if (epoch == 1 || epoch % 100 == 0) {
             std::cout << "  Epoch " << std::setw(4) << epoch << " | Loss = " << std::fixed
                       << std::setprecision(4) << loss.data()[0]
-                      << " | Exactitud = " << std::setprecision(2) << (acc * 100.0f) << "%\n";
+                      << " | Accuracy = " << std::setprecision(2) << (acc * 100.0f) << "%\n";
         }
     }
     std::cout << "\n";
@@ -113,7 +113,7 @@ float train_minibatch(const std::string& title, optim::Optimizer& opt, nn::Seque
             engine::autograd::NoGradGuard no_grad;
             std::cout << "  Epoch " << std::setw(4) << epoch << " | Mean loss = " << std::fixed
                       << std::setprecision(4) << (epoch_loss / static_cast<float>(num_batches))
-                      << " | Exactitud = " << std::setprecision(2)
+                      << " | Accuracy = " << std::setprecision(2)
                       << (nn::accuracy(model(X), y) * 100.0f) << "%\n";
         }
     }
@@ -143,7 +143,7 @@ int main() {
                  false);
 
     Tensor dense_out = dense(batch);
-    std::cout << dense.name() << " -> " << dense.num_parameters() << " parametros\n";
+    std::cout << dense.name() << " -> " << dense.num_parameters() << " parameters\n";
     std::cout << "Input " << batch.shape_str() << " -> Output " << dense_out.shape_str()
               << " (the bias broadcasts over the batch's 4 rows)\n\n";
 
@@ -159,7 +159,7 @@ int main() {
     Tensor ce = nn::cross_entropy_loss(logits, labels);
     std::cout << "Entropia cruzada = " << std::fixed << std::setprecision(4) << ce.data()[0]
               << " (low: the argmax matches the label)\n";
-    std::cout << "Exactitud = " << nn::accuracy(logits, labels) * 100.0f << "%\n\n";
+    std::cout << "Accuracy = " << nn::accuracy(logits, labels) * 100.0f << "%\n\n";
 
     // ---------------------------------------------------------
     // 3. Non-linear classification: the 3-class spiral
@@ -178,7 +178,7 @@ int main() {
     nn::Sequential linear_model{nn::make<nn::Linear>(2, num_classes)};
     optim::Adam linear_opt(linear_model.parameters(), 0.05f);
     float linear_acc =
-        train("Referencia: clasificador lineal (Adam)", linear_opt, linear_model, X, y, 300);
+        train("Reference: linear classifier (Adam)", linear_opt, linear_model, X, y, 300);
 
     // Multi-layer perceptron: 2 -> 64 -> 32 -> 3
     nn::Sequential mlp{nn::make<nn::Linear>(2, 64), nn::make<nn::ReLU>(),
@@ -202,9 +202,9 @@ int main() {
                         mlp_sgd, X, y, 60, 32);
 
     // ---------------------------------------------------------
-    // 4. Resumen
+    // 4. Summary
     // ---------------------------------------------------------
-    std::cout << "--- 4. Resumen ---\n";
+    std::cout << "--- 4. Summary ---\n";
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "  Linear classifier  : " << linear_acc * 100.0f << "% accuracy\n";
     std::cout << "  MLP + Adam          : " << mlp_acc * 100.0f << "% accuracy\n";

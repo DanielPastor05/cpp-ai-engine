@@ -2,6 +2,7 @@
 #define ENGINE_DETAIL_STORAGE_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -95,6 +96,13 @@ public:
     // True if two handles refer to the same buffer. For tests and assertions.
     bool shares_with(const Storage& other) const { return buf_ == other.buf_; }
 
+    // Counts the writes made on purpose into an existing tensor: copy_into and its
+    // relatives. Shared by every view, because the buffer is. Writing through
+    // data() is not counted -- it hands out a pointer, and nothing can see what is
+    // done with it.
+    uint64_t version() const { return buf_->version; }
+    void bump_version() { ++buf_->version; }
+
     // ---- device side ----
 #ifdef ENGINE_CUDA
     // Uploads if needed and returns the device pointer (read only).
@@ -135,6 +143,7 @@ private:
         std::vector<float> host;
         size_t count = 0;
         float fill = 0.0f;
+        uint64_t version = 0;
 #ifdef ENGINE_CUDA
         float* device = nullptr;
         bool host_valid = true;

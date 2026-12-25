@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(cpp_ai_engine VERSION 0.5 LANGUAGES CXX)
+project(cpp_ai_engine VERSION 0.7.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -200,14 +200,22 @@ add_executable(test_engine
     tests/test_transformer.cpp
     tests/test_reference.cpp
     tests/test_cuda_indexing.cpp
-    tests/test_cuda_parity.cpp)
+    tests/test_cuda_parity.cpp
+    tests/test_robustness.cpp)
 target_include_directories(test_engine PRIVATE tests)
 # The fixtures are read from the source tree, not the build tree
 target_compile_definitions(test_engine PRIVATE
     ENGINE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     ENGINE_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 target_link_libraries(test_engine PRIVATE engine)
-add_test(NAME engine_tests COMMAND test_engine)
+# One ctest entry per suite, each in its own process: `ctest -j` runs them side by
+# side, and a crash names the suite it happened in. Running test_engine with no
+# arguments still runs everything. The timeout is for the concurrency tests, whose
+# way of failing is to hang.
+foreach(suite tensor autograd nn conv transformer reference cuda_indexing cuda_parity robustness)
+    add_test(NAME ${suite} COMMAND test_engine ${suite})
+    set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
+endforeach()
 
 # ---------------------------------------------------------
 # Installation: lets another project consume the library with

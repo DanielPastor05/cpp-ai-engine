@@ -285,7 +285,7 @@ int main() {
                 std::cout << tok;
             if (s + 1 < kSeqLen) std::cout << " ";
         }
-        std::cout << "]  -> etiqueta " << y[n] << " (posicion " << markers[n] + 1 << ")\n";
+        std::cout << "]  -> label " << y[n] << " (position " << markers[n] + 1 << ")\n";
     }
     std::cout << "\n";
 
@@ -294,17 +294,17 @@ int main() {
     // ---------------------------------------------------------
     engine::manual_seed(2024);
     TransformerClassifier transformer(32, 4, 64);
-    std::cout << "Transformer: " << transformer.num_parameters() << " parametros\n";
+    std::cout << "Transformer: " << transformer.num_parameters() << " parameters\n";
     optim::Adam t_opt(transformer.parameters(), 0.003f);
-    const float t_acc = train("Transformer (2 bloques, 4 cabezas)", transformer, t_opt, X, y,
-                              X_test, y_test, 60, 32);
+    const float t_acc =
+        train("Transformer (2 bloques, 4 heads)", transformer, t_opt, X, y, X_test, y_test, 60, 32);
 
     engine::manual_seed(2024);
     MeanPoolClassifier baseline(32, 64);
-    std::cout << "Reference with no attention: " << baseline.num_parameters() << " parametros\n";
+    std::cout << "Reference with no attention: " << baseline.num_parameters() << " parameters\n";
     optim::Adam b_opt(baseline.parameters(), 0.003f);
     const float b_acc =
-        train("Referencia: promedio de embeddings", baseline, b_opt, X, y, X_test, y_test, 60, 32);
+        train("Reference: mean of the embeddings", baseline, b_opt, X, y, X_test, y_test, 60, 32);
 
     // ---------------------------------------------------------
     // 6. Where does the model look?
@@ -335,12 +335,12 @@ int main() {
     }
 
     // ---------------------------------------------------------
-    // 7. Resumen
+    // 7. Summary
     // ---------------------------------------------------------
-    std::cout << "--- 7. Resumen ---\n";
+    std::cout << "--- 7. Summary ---\n";
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "  Transformer                : " << t_acc * 100.0f << "% on test\n";
-    std::cout << "  Promedio de embeddings     : " << b_acc * 100.0f << "% on test\n";
+    std::cout << "  Mean of the embeddings     : " << b_acc * 100.0f << "% on test\n";
     std::cout << "  Azar (1 de " << kNumValues
               << " values)         : " << 100.0f / static_cast<float>(kNumValues) << "%\n\n";
     std::cout << "Every sequence contains exactly the same tokens, so\n"

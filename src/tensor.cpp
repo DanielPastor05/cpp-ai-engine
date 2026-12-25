@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include "engine/random.hpp"
 
 namespace engine {
@@ -36,21 +37,68 @@ void manual_seed(uint64_t seed) {
 
 TensorImpl::TensorImpl(const std::vector<size_t>& s, float fill_val, bool req_grad)
     : shape(s), requires_grad(req_grad) {
+    // Checked before the strides, which are products of the same dimensions.
+    const size_t total_elements = checked_product(shape);
     compute_strides();
-    size_t total_elements = 1;
-    for (size_t dim : shape) total_elements *= dim;
     storage.assign(total_elements, fill_val);
 }
 
 TensorImpl::TensorImpl(const std::vector<size_t>& s, const std::vector<float>& d, bool req_grad)
     : storage(d), shape(s), requires_grad(req_grad) {
+    const size_t total_elements = checked_product(shape);
     compute_strides();
-    size_t total_elements = 1;
-    for (size_t dim : shape) total_elements *= dim;
     if (storage.size() != total_elements) {
         throw std::invalid_argument(
             "The number of elements in data does not match the given shape.");
     }
+}
+
+namespace {
+
+// What keeps a node's ancestors alive: the edges, and the operands captured by
+// the closure. Both have to go through the list below, or the one left out would
+// recurse on its own.
+struct GraphEdges {
+    std::vector<std::shared_ptr<TensorImpl>> parents;
+    std::function<void(const Tensor&)> backward_fn;
+    std::vector<TensorImpl::SavedOperand> saved;
+};
+
+// The list the outermost destructor is draining, if there is one. A plain
+// pointer, so that tensors destroyed at exit do not find a dead thread_local.
+thread_local std::vector<GraphEdges>* g_releasing = nullptr;
+
+}  // namespace
+
+TensorImpl::~TensorImpl() {
+    // Leaves, and every tensor made without a graph: nothing to unwind.
+    if (parents.empty() && !backward_fn) return;
+
+    GraphEdges edges;
+    edges.parents.swap(parents);
+    edges.backward_fn.swap(backward_fn);
+    edges.saved.swap(saved);
+
+    if (g_releasing != nullptr) {
+        // Some node further down is already draining: leave this one's edges to it
+        // and return, instead of freeing them from inside its destructor.
+        g_releasing->push_back(std::move(edges));
+        return;
+    }
+
+    std::vector<GraphEdges> pending;
+    pending.push_back(std::move(edges));
+    g_releasing = &pending;
+    while (!pending.empty()) {
+        // Moved out first: destroying it may push more onto the same vector.
+        const GraphEdges next = std::move(pending.back());
+        pending.pop_back();
+    }
+    g_releasing = nullptr;
+}
+
+void TensorImpl::save_for_backward(const std::shared_ptr<TensorImpl>& operand) {
+    saved.push_back({operand, operand->storage.version()});
 }
 
 void TensorImpl::compute_strides() {
@@ -224,8 +272,11 @@ float& Tensor::operator()(const std::vector<size_t>& indices) {
     return impl_->storage[get_flat_index(indices)];
 }
 
+// as_const, because impl_ is a shared_ptr and does not pass its constness on: the
+// plain expression picks Storage's mutable operator[], which marks the device copy
+// stale. Reading one value made the next kernel upload the whole tensor again.
 const float& Tensor::operator()(const std::vector<size_t>& indices) const {
-    return impl_->storage[get_flat_index(indices)];
+    return std::as_const(impl_->storage)[get_flat_index(indices)];
 }
 
 float& Tensor::operator()(size_t row, size_t col) {
@@ -241,7 +292,7 @@ const float& Tensor::operator()(size_t row, size_t col) const {
         throw std::out_of_range("Index (" + std::to_string(row) + ", " + std::to_string(col) +
                                 ") out of range for a tensor " + shape_str() + ".");
     }
-    return impl_->storage[row * shape()[1] + col];
+    return std::as_const(impl_->storage)[row * shape()[1] + col];
 }
 
 float& Tensor::at(size_t flat_index) {
@@ -249,7 +300,7 @@ float& Tensor::at(size_t flat_index) {
 }
 
 const float& Tensor::at(size_t flat_index) const {
-    return impl_->storage.at(flat_index);
+    return std::as_const(impl_->storage).at(flat_index);
 }
 
 const std::vector<size_t>& Tensor::shape() const {
@@ -390,18 +441,20 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
     // The winning position of each reduction, for routing the gradient
     std::vector<size_t> argmax(res.size(), 0);
 
+    const float* ENGINE_RESTRICT src = data();
+    float* ENGINE_RESTRICT dst = res.data();
     for (size_t o = 0; o < v.outer; ++o) {
         for (size_t i = 0; i < v.inner; ++i) {
-            float best = data()[o * v.axis_len * v.inner + i];
+            float best = src[o * v.axis_len * v.inner + i];
             size_t best_a = 0;
             for (size_t a = 1; a < v.axis_len; ++a) {
-                const float value = data()[(o * v.axis_len + a) * v.inner + i];
+                const float value = src[(o * v.axis_len + a) * v.inner + i];
                 if (value > best) {
                     best = value;
                     best_a = a;
                 }
             }
-            res.data()[o * v.inner + i] = best;
+            dst[o * v.inner + i] = best;
             argmax[o * v.inner + i] = (o * v.axis_len + best_a) * v.inner + i;
         }
     }
@@ -412,9 +465,9 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
         res.impl_->backward_fn = [self_copy, argmax](const Tensor& grad_out) mutable {
             // Only the maximum influenced the output
             Tensor dX(self_copy.shape(), 0.0f, false);
-            for (size_t k = 0; k < argmax.size(); ++k) {
-                dX.data()[argmax[k]] += grad_out.data()[k];
-            }
+            const float* ENGINE_RESTRICT g = grad_out.data();
+            float* ENGINE_RESTRICT d = dX.data();
+            for (size_t k = 0; k < argmax.size(); ++k) d[argmax[k]] += g[k];
             self_copy.add_grad(dX);
         };
     }
@@ -428,7 +481,7 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
 Tensor Tensor::slice(size_t axis, size_t start, size_t count) const {
     check_axis(axis, ndim(), "slice", shape_str());
     if (count == 0) throw std::invalid_argument("slice needs at least one element.");
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("slice [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") runs off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");
@@ -495,7 +548,7 @@ void Tensor::copy_into(const Tensor& src, size_t axis, size_t start) {
     }
     const size_t count = src.shape()[axis];
     if (count == 0) throw std::invalid_argument("copy_into needs at least one element.");
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("copy_into [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") runs off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");
@@ -509,6 +562,7 @@ void Tensor::copy_into(const Tensor& src, size_t axis, size_t start) {
         throw std::invalid_argument(
             "copy_into writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
 
@@ -564,7 +618,7 @@ void Tensor::copy_into_rows(const Tensor& src, size_t axis, const std::vector<si
     const size_t count = src.shape()[axis];
     if (count == 0) throw std::invalid_argument("copy_into_rows needs at least one element.");
     for (size_t r = 0; r < rows; ++r) {
-        if (offsets[r] + count > shape()[axis]) {
+        if (!fits(offsets[r], count, shape()[axis])) {
             throw std::out_of_range("copy_into_rows: row " + std::to_string(r) + " writes [" +
                                     std::to_string(offsets[r]) + ", " +
                                     std::to_string(offsets[r] + count) + ") off axis " +
@@ -575,6 +629,7 @@ void Tensor::copy_into_rows(const Tensor& src, size_t axis, const std::vector<si
         throw std::invalid_argument(
             "copy_into_rows writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
     // Everything between the row axis and the written axis. For a key/value
@@ -635,7 +690,7 @@ void Tensor::scatter_rows(const Tensor& src, size_t axis, const std::vector<size
             throw std::out_of_range("scatter_rows: row " + std::to_string(r) + " names slot " +
                                     std::to_string(into[r]) + " of a tensor " + shape_str() + ".");
         }
-        if (offsets[r] + count > shape()[axis]) {
+        if (!fits(offsets[r], count, shape()[axis])) {
             throw std::out_of_range("scatter_rows: row " + std::to_string(r) + " writes [" +
                                     std::to_string(offsets[r]) + ", " +
                                     std::to_string(offsets[r] + count) + ") off axis " +
@@ -658,6 +713,7 @@ void Tensor::scatter_rows(const Tensor& src, size_t axis, const std::vector<size
         throw std::invalid_argument(
             "scatter_rows writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
     const size_t per_row = v.outer / shape()[0];
@@ -784,7 +840,7 @@ Tensor Tensor::select_rows_window(const std::vector<size_t>& indices, size_t axi
     if (count == 0) {
         throw std::invalid_argument("select_rows_window needs at least one element.");
     }
-    if (start + count > shape()[axis]) {
+    if (!fits(start, count, shape()[axis])) {
         throw std::out_of_range("select_rows_window reads [" + std::to_string(start) + ", " +
                                 std::to_string(start + count) + ") off axis " +
                                 std::to_string(axis) + " of a tensor " + shape_str() + ".");
@@ -886,10 +942,12 @@ Tensor Tensor::select_rows(const std::vector<size_t>& indices) const {
             // Inverse scatter: each row returns its gradient to the source row. The += is
             // necessary because an index may repeat.
             Tensor dX(self_copy.shape(), 0.0f, false);
+            const float* g = grad_out.data();
+            float* d = dX.data();
             for (size_t i = 0; i < idx_copy.size(); ++i) {
-                for (size_t j = 0; j < row_size; ++j) {
-                    dX.data()[idx_copy[i] * row_size + j] += grad_out.data()[i * row_size + j];
-                }
+                const float* ENGINE_RESTRICT from = g + i * row_size;
+                float* ENGINE_RESTRICT to = d + idx_copy[i] * row_size;
+                for (size_t j = 0; j < row_size; ++j) to[j] += from[j];
             }
             self_copy.add_grad(dX);
         };

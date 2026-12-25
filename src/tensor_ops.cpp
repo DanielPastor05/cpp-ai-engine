@@ -19,6 +19,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace engine {
 
@@ -197,6 +198,9 @@ Tensor Tensor::operator*(const Tensor& other) const {
 
     if (req_g) {
         res.impl_->parents = {impl_, other.impl_};
+        // Each side's gradient is computed from the other side's values.
+        if (requires_grad()) res.impl_->save_for_backward(other.impl_);
+        if (other.requires_grad()) res.impl_->save_for_backward(impl_);
         Tensor self_copy = *this;
         Tensor other_copy = other;
 
@@ -253,6 +257,9 @@ Tensor Tensor::operator/(const Tensor& other) const {
 
     if (req_g) {
         res.impl_->parents = {impl_, other.impl_};
+        // The divisor is read by both gradients, the numerator only by its own.
+        res.impl_->save_for_backward(other.impl_);
+        if (other.requires_grad()) res.impl_->save_for_backward(impl_);
         Tensor self_copy = *this;
         Tensor other_copy = other;
 
@@ -536,40 +543,64 @@ Tensor Tensor::matmul(const Tensor& B) const {
         // every Transformer block, for instance -- and there it skips half the work.
         // Measured both ways on the Transformer example: without the branch 18.7 s,
         // with it 15.9 s.
+        //
+        // So it skips when a quarter of A is zero, which is about where that evens out,
+        // and dense data goes through a loop with no branch in it.
+        //
+        // It is only sound when B is finite: 0 x NaN is NaN, and skipping it made the
+        // CPU report a clean zero where the GPU, which never skips, reported the NaN.
+        // Finding out costs a pass over B, so there has to be more than that to save.
+        const size_t zeros = count_zeros(a_data, size());
+        const bool skip =
+            zeros * 4 >= size() && zeros * N > B.size() && all_finite(b_data, B.size());
+
         // The split goes by output row: each row is computed by a single thread from
         // start to finish, so the accumulation order never changes and the result is
         // identical bit for bit whatever the thread count.
         const size_t rows = batch * M;
-        parallel::parallel_for(
-            rows, matmul_rows_per_thread(rows, K, N), [&](size_t from, size_t to) {
-                for (size_t row = from; row < to; ++row) {
-                    const size_t b = row / M;
-                    const size_t i = row % M;
+        const auto product = [&](auto skip_zeros) {
+            parallel::parallel_for(
+                rows, matmul_rows_per_thread(rows, K, N), [&](size_t from, size_t to) {
+                    for (size_t row = from; row < to; ++row) {
+                        const size_t b = row / M;
+                        const size_t i = row % M;
 
-                    const float* ENGINE_RESTRICT a_row = a_data + b * a_stride + i * K;
-                    const float* ENGINE_RESTRICT bm = b_data + b * b_stride;
-                    float* ENGINE_RESTRICT c_row = c_data + b * M * N + i * N;
+                        const float* ENGINE_RESTRICT a_row = a_data + b * a_stride + i * K;
+                        const float* ENGINE_RESTRICT bm = b_data + b * b_stride;
+                        float* ENGINE_RESTRICT c_row = c_data + b * M * N + i * N;
 
-                    for (size_t k = 0; k < K; ++k) {
-                        const float a_ik = a_row[k];
-                        if (a_ik == 0.0f) continue;
-                        const float* ENGINE_RESTRICT b_row = bm + k * N;
-                        for (size_t j = 0; j < N; ++j) {
-                            c_row[j] += a_ik * b_row[j];
+                        for (size_t k = 0; k < K; ++k) {
+                            const float a_ik = a_row[k];
+                            if constexpr (decltype(skip_zeros)::value) {
+                                if (a_ik == 0.0f) continue;
+                            }
+                            const float* ENGINE_RESTRICT b_row = bm + k * N;
+                            for (size_t j = 0; j < N; ++j) {
+                                c_row[j] += a_ik * b_row[j];
+                            }
                         }
                     }
-                }
-            });
+                });
+        };
+        // Two loops and not a condition inside one: it is a dozen instructions on small
+        // matrices, and anything more in it than a comparison with zero costs 25% there.
+        if (skip) {
+            product(std::true_type{});
+        } else {
+            product(std::false_type{});
+        }
     }
 
     if (req_g) {
         C.impl_->parents = {impl_, B.impl_};
+        if (requires_grad()) C.impl_->save_for_backward(B.impl_);
+        if (B.requires_grad()) C.impl_->save_for_backward(impl_);
         Tensor self_copy = *this;
         Tensor B_copy = B;
 
         C.impl_->backward_fn = [self_copy, B_copy](const Tensor& grad_out) mutable {
             // The same formulas as in 2D, applied to each matrix in the batch:
-            // dL/dA = dL/dC x B^T   y   dL/dB = A^T x dL/dC.
+            // dL/dA = dL/dC x B^T   and   dL/dB = A^T x dL/dC.
             // If an operand was shared with the whole batch, its gradient is the
             // sum of each element's contribution.
             if (self_copy.requires_grad()) {
@@ -595,7 +626,9 @@ Tensor Tensor::relu() const {
         const size_t n = size();
         const float* ENGINE_RESTRICT lhs = data();
         float* ENGINE_RESTRICT out = res.data();
-        for (size_t i = 0; i < n; ++i) out[i] = std::max(0.0f, lhs[i]);
+        // Written so that a NaN comes through: std::max(0, NaN) is 0, which made a
+        // diverged network look like a healthy one with a dead layer.
+        for (size_t i = 0; i < n; ++i) out[i] = (lhs[i] < 0.0f) ? 0.0f : lhs[i];
     }
 
     if (req_g) {
@@ -609,7 +642,7 @@ Tensor Tensor::relu() const {
                 const float* ENGINE_RESTRICT x = self_copy.data();
                 const float* ENGINE_RESTRICT g = grad_out.data();
                 float* ENGINE_RESTRICT out = dX.data();
-                for (size_t i = 0; i < n; ++i) out[i] = (x[i] > 0.0f) ? g[i] : 0.0f;
+                for (size_t i = 0; i < n; ++i) out[i] = (x[i] <= 0.0f) ? 0.0f : g[i];
             }
             self_copy.add_grad(dX);
         };

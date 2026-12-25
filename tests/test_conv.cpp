@@ -71,7 +71,7 @@ void test_im2col() {
 }
 
 void test_conv_layers() {
-    section("conv: Conv2d, MaxPool2d y Flatten");
+    section("conv: Conv2d, MaxPool2d and Flatten");
 
     engine::manual_seed(11);
 
@@ -141,7 +141,7 @@ void test_conv_layers() {
 }
 
 void test_conv_gradients() {
-    section("conv: verificacion numerica de gradients");
+    section("conv: numerical gradient checking");
 
     engine::manual_seed(5);
 
@@ -290,7 +290,7 @@ void test_conv_determinism() {
             if (s_all[i]->data()[j] != p_all[i]->data()[j]) identical = false;
         }
         check(identical, std::string("Conv2d: ") + names[i] +
-                             " es identical bit for bit with 1 and with 4 threads");
+                             " is identical bit for bit with 1 and with 4 threads");
     }
 
     // im2col and col2im as well
@@ -311,7 +311,7 @@ void test_conv_determinism() {
     for (size_t i = 0; i < back_serial.size(); ++i) {
         if (back_serial.data()[i] != back_par.data()[i]) back_same = false;
     }
-    check(back_same, "col2im es identical bit for bit with 1 and with 4 threads");
+    check(back_same, "col2im is identical bit for bit with 1 and with 4 threads");
 
     par::set_num_threads(original);
 }

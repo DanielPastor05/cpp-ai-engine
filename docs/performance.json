@@ -368,7 +368,7 @@
       "id": "matmul-fp16",
       "value": 9176,
       "unit": "GFLOP/s",
-      "how": "bench_matmul --size=4096 --kernel=fp16, one process, operands resident. Against tensorcore's 5467 and vectorized's 7660 on the same shape.",
+      "how": "bench_matmul --size=4096 --kernel=fp16, one process, operands resident. Against tensorcore's 5200 and vectorized's 7660 on the same shape.",
       "cited_in": [
         "README.md",
         "docs/CUDA.md"

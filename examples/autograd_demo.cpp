@@ -84,7 +84,7 @@ int main() {
         // 3. Backward Pass
         loss.backward();
 
-        // 4. Update Parameters (Gradient Descent). Sin construir grafo.
+        // 4. Update Parameters (Gradient Descent). Without building a graph.
         engine::autograd::NoGradGuard no_grad;
         W.data()[0] -= learning_rate * W.grad().data()[0];
         bias.data()[0] -= learning_rate * bias.grad().data()[0];

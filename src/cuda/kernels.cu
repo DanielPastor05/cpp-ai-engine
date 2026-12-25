@@ -198,7 +198,8 @@ __global__ void binary_broadcast(const float* __restrict__ a, const float* __res
 __global__ void relu_forward(const float* __restrict__ x, float* __restrict__ out, long long n) {
     const long long stride = (long long)blockDim.x * gridDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        out[i] = fmaxf(0.0f, x[i]);
+        // Not fmaxf, which returns the number when one side is NaN.
+        out[i] = (x[i] < 0.0f) ? 0.0f : x[i];
     }
 }
 
@@ -206,7 +207,7 @@ __global__ void relu_grad(const float* __restrict__ x, const float* __restrict__
                           float* __restrict__ out, long long n) {
     const long long stride = (long long)blockDim.x * gridDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        out[i] = (x[i] > 0.0f) ? g[i] : 0.0f;
+        out[i] = (x[i] <= 0.0f) ? 0.0f : g[i];
     }
 }
 
@@ -428,7 +429,6 @@ __global__ void im2col_gather(const float* __restrict__ input, float* __restrict
 __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict__ input,
                                WindowDims d, long long n) {
     const long long K = (long long)d.channels * d.kernel_h * d.kernel_w;
-    const long long spatial = (long long)d.out_h * d.out_w;
     const long long grid_stride = (long long)blockDim.x * gridDim.x;
 
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += grid_stride) {
@@ -442,7 +442,7 @@ __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict
         // valid, so no divisibility check is needed.
         const long long hp = h + d.padding;
         const long long wp = w + d.padding;
-        long long oh_lo = (hp - d.kernel_h + d.stride) / d.stride;  // techo de (hp-kH+1)/stride
+        long long oh_lo = (hp - d.kernel_h + d.stride) / d.stride;  // ceil((hp-kH+1)/stride)
         long long ow_lo = (wp - d.kernel_w + d.stride) / d.stride;
         if (oh_lo < 0) oh_lo = 0;
         if (ow_lo < 0) ow_lo = 0;
@@ -469,8 +469,8 @@ __global__ void col2im_scatter(const float* __restrict__ cols, float* __restrict
 // Max pooling
 // ---------------------------------------------------------
 //
-// The forward saves, alongside the maximum, the flat index of the pixel that
-// won it: that is all the backward pass needs, and it uses the CPU path's
+// The forward saves, alongside the maximum, the winner's offset inside its
+// window: that is all the backward pass needs, and it uses the CPU path's
 // tie-break -- the first in traversal order wins, because the comparison is
 // strict.
 //
@@ -491,7 +491,7 @@ __global__ void maxpool_windows(const float* __restrict__ input, float* __restri
         const long long b = i / (spatial * d.channels);
 
         float best = -INFINITY;
-        long long best_idx = 0;
+        int best_offset = 0;
         bool found = false;
 
         for (int ki = 0; ki < d.kernel_h; ++ki) {
@@ -506,19 +506,18 @@ __global__ void maxpool_windows(const float* __restrict__ input, float* __restri
                 // Strict, not >=: on a tie the first one wins, exactly as on the CPU.
                 if (!found || v > best) {
                     best = v;
-                    best_idx = idx;
+                    best_offset = ki * d.kernel_w + kj;
                     found = true;
                 }
             }
         }
         out[i] = best;
-        argmax[i] = (float)best_idx;
+        argmax[i] = (float)best_offset;
     }
 }
 
 __global__ void maxpool_windows_grad(const float* __restrict__ argmax, const float* __restrict__ g,
                                      float* __restrict__ dx, WindowDims d, long long n) {
-    const long long spatial = (long long)d.out_h * d.out_w;
     const long long grid_stride = (long long)blockDim.x * gridDim.x;
 
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += grid_stride) {
@@ -538,10 +537,12 @@ __global__ void maxpool_windows_grad(const float* __restrict__ argmax, const flo
 
         float acc = 0.0f;
         for (long long oh = oh_lo; oh <= oh_hi; ++oh) {
+            const long long ki = hp - oh * d.stride;
             for (long long ow = ow_lo; ow <= ow_hi; ++ow) {
+                const long long kj = wp - ow * d.stride;
                 const long long out_idx = ((b * d.channels + c) * d.out_h + oh) * d.out_w + ow;
                 // Only adds if this window chose precisely this pixel.
-                if ((long long)argmax[out_idx] == i) acc += g[out_idx];
+                if ((long long)argmax[out_idx] == ki * d.kernel_w + kj) acc += g[out_idx];
             }
         }
         dx[i] = acc;
@@ -1247,10 +1248,9 @@ bool maxpool(const Storage& input, Storage& out, Storage& argmax, const WindowSh
     if (input.size() != s.batch * s.channels * s.height * s.width) return false;
     if (out.size() != s.batch * s.channels * s.out_h * s.out_w) return false;
     if (argmax.size() != out.size()) return false;
-    // The index travels as a float, which only represents integers exactly up to
-    // 2^24. Above that size the rounding would pick a different pixel, so the
-    // dispatch is refused and the CPU takes it.
-    if (input.size() > (size_t{1} << 24)) return false;
+    // The offset travels as a float, exact up to 2^24: a kernel would have to be
+    // 4096x4096 to reach it.
+    if (s.kernel_h * s.kernel_w > (size_t{1} << 24)) return false;
 
     const long long n = (long long)out.size();
     maxpool_windows<<<grid_for(n), kBlock>>>(input.device(), out.device_write(),
@@ -1274,7 +1274,7 @@ bool maxpool_backward(const Storage& argmax, const Storage& grad_out, Storage& d
     if (dx.size() != s.batch * s.channels * s.height * s.width) return false;
     if (grad_out.size() != s.batch * s.channels * s.out_h * s.out_w) return false;
     if (argmax.size() != grad_out.size()) return false;
-    if (dx.size() > (size_t{1} << 24)) return false;
+    if (s.kernel_h * s.kernel_w > (size_t{1} << 24)) return false;
 
     const long long n = (long long)dx.size();
     maxpool_windows_grad<<<grid_for(n), kBlock>>>(argmax.device(), grad_out.device(),
@@ -1643,7 +1643,6 @@ bool layernorm(const Storage& x, const Storage& gamma, const Storage& beta, Stor
         inv_std.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
     return true;
 }
 
@@ -1677,7 +1676,6 @@ bool layernorm_backward(const Storage& grad_out, const Storage& xhat, const Stor
         dx.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
 
     // Stage two: sum the per-block partials in index order. This is exactly
     // sum_over_axis with outer=1 over `blocks` slices of `cols`, which is the
@@ -1689,7 +1687,6 @@ bool layernorm_backward(const Storage& grad_out, const Storage& xhat, const Stor
         dgamma.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
 
     sum_over_axis<<<grid_for(n), kBlock>>>(db_partial, dbeta.device_write(), (long long)blocks, n,
                                            n);

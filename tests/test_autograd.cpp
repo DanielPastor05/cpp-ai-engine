@@ -37,7 +37,7 @@ void test_autograd_scalar() {
 }
 
 void test_autograd_numeric() {
-    section("Autograd: verificacion numerica de gradients");
+    section("Autograd: numerical gradient checking");
 
     // No value may land exactly on 0: ReLU is not differentiable there and the
     // centred difference would give 0.5 against the analytic 0.
@@ -157,7 +157,7 @@ void test_no_grad_and_errors() {
     check_throws([&] { (void)d.backward(); }, "an implicit backward on a non-scalar throws");
 
     d.backward(Tensor({2, 2}, 1.0f));
-    check_close(c.grad().data()[0], 2.0f, "backward(grad_output) explicito si funciona");
+    check_close(c.grad().data()[0], 2.0f, "backward(grad_output) explicit does work");
 
     Tensor e({2, 2}, 1.0f, true);
     check_throws([&] { (void)e.add_grad(Tensor({3, 3}, 1.0f)); },

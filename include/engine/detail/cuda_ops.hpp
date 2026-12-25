@@ -99,8 +99,9 @@ struct WindowShape {
 bool im2col(const Storage& input, Storage& cols, const WindowShape& s);
 bool col2im(const Storage& cols, Storage& input, const WindowShape& s);
 
-// Max pooling. `argmax` holds the flat index of each window's winning pixel,
-// which is all the backward pass needs.
+// Max pooling. `argmax` holds the offset of the winning pixel inside its window,
+// i * kernel_w + j, which is all the backward pass needs. It travels as a float
+// and is exact because it is bounded by the kernel, not by the input.
 //
 // Without these two the chain breaks **between the two convolutions**: the
 // first one's output goes down to host to be pooled and comes back up for the
@@ -109,10 +110,6 @@ bool col2im(const Storage& cols, Storage& input, const WindowShape& s);
 // The backward pass walks the input rather than the output, just like col2im:
 // that way each pixel sums the windows that chose it with no atomics and a
 // fixed accumulation order, which is what keeps the result reproducible.
-//
-// ponytail: the index travels as a float, exact up to 2^24; above that the
-// dispatch is refused and the CPU takes it. A Storage of integers would be the
-// right answer if that ceiling ever matters.
 bool maxpool(const Storage& input, Storage& out, Storage& argmax, const WindowShape& s);
 bool maxpool_backward(const Storage& argmax, const Storage& grad_out, Storage& dx,
                       const WindowShape& s);
