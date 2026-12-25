@@ -28,23 +28,23 @@ BIN=build-cuda/bench_matmul
 echo "Isolated measurement: ${SIZE}^3, ${ITERS} iterations, best of ${REPEATS}"
 echo "One process per kernel, 2 s between them."
 echo
-printf '  %-14s %12s %11s\n' kernel GFLOP/s '% of peak'
+printf '  %-16s %12s %11s\n' kernel GFLOP/s '% of peak'
 
-for kernel in naive tiled register vectorized tensorcore tensorcore-fp16 cublas; do
+for kernel in naive tiled register vectorized tensorcore tensorcore-fp16 cublas cublas-fp16 cublas-mixed; do
     best=""
     for _ in $(seq "$REPEATS"); do
         line=$("$BIN" "--kernel=$kernel" "--size=$SIZE" "--iters=$ITERS" 2>/dev/null |
                grep -E "^\s+(${kernel}|cuBLAS)\s" | tail -1 || true)
         [ -n "$line" ] || break
-        # time  GFLOP/s  %peak -> keep the row with the largest GFLOP/s
-        g=$(echo "$line" | awk '{print $3}')
+        # name  time  ms  GFLOP/s  %peak -> keep the row with the largest GFLOP/s
+        g=$(echo "$line" | awk '{print $4}')
         if [ -z "$best" ] || awk "BEGIN{exit !($g > $bestg)}"; then best="$line"; bestg="$g"; fi
         sleep 2
     done
     if [ -n "$best" ]; then
-        echo "$best" | awk '{printf "  %-14s %12s %11s\n", $1, $3, $4}'
+        echo "$best" | awk '{printf "  %-16s %12s %11s\n", $1, $4, $5}'
     else
-        printf '  %-14s %12s\n' "$kernel" "unavailable"
+        printf '  %-16s %12s\n' "$kernel" "unavailable"
     fi
     unset bestg
 done
