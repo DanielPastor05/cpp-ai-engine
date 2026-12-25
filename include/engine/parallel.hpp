@@ -18,6 +18,12 @@ namespace parallel {
 // always computed by a single thread, and no reduction ever crosses a chunk
 // boundary. The result is identical bit for bit with one thread or with eight,
 // which the tests check.
+//
+// Any number of threads may call into the engine at once, as long as they do not
+// write to the same tensor. The pool runs one job at a time: a caller that finds
+// it busy does its own work inline, so it is never blocked and never wrong, just
+// not accelerated. The CUDA backend is the exception -- it keeps its counters and
+// its stream unguarded -- and has to be driven from a single thread.
 // ---------------------------------------------------------
 
 // Split threshold for an element-wise loop.
@@ -36,7 +42,8 @@ constexpr size_t kElementsPerThread = 1u << 17;
 size_t num_threads();
 
 // Resizes the pool. With 1, everything runs on the calling thread and none is
-// created, which is what you want for measuring or debugging.
+// created, which is what you want for measuring or debugging. Waits for a job in
+// progress, and throws if called from inside a parallel region.
 void set_num_threads(size_t threads);
 
 // Runs body over [0, count) split into contiguous chunks.
