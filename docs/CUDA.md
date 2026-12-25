@@ -258,6 +258,10 @@ cuBLAS's own fp16 product, which was measured later and
 [on another card](#fp16-against-cublass-fp16-on-a-second-card). An earlier version of
 this table put 1.01× in that cell.
 
+**The two tensor-core rows are the old kernels.** Both have been changed since, for the
+reasons [below](#why-they-were-slow-waiting-not-multiplying), and have not been measured
+again on this card.
+
 **46.5% of peak, 1.21× behind cuBLAS** for the best hand-written kernel. On a
 single matrix product, which is the flattering comparison — end to end on MNIST
 the engine is **1.70× behind PyTorch**, and
@@ -282,26 +286,66 @@ An RTX 5070 Ti Laptop, 17 841 GFLOP/s of fp32 peak at its highest clock, cuBLAS
 
 | kernel | operands → result | GFLOP/s | against cuBLAS |
 |---|---|---|---|
-| **`vectorized`** | fp32 → fp32 | **9 987** | **1.27× behind** |
-| `tensorcore` | tf32 → fp32 | 4 509 | 2.81× |
-| cuBLAS, `cublasSgemm` | fp32 → fp32 | 12 676 | — |
-| **`tensorcore-fp16`** | fp16 → fp32 | **4 739** | **8.6×** |
-| cuBLAS, `cublasGemmEx` | fp16 → fp32 | 40 681 | — |
-| cuBLAS, `cublasHgemm` | fp16 → fp16 | 68 756 | — |
+| **`vectorized`** | fp32 → fp32 | **9 933** | **1.28× behind** |
+| `tensorcore` | tf32 → fp32 | 9 000 | 1.41× |
+| cuBLAS, `cublasSgemm` | fp32 → fp32 | 12 735 | — |
+| **`tensorcore-fp16`** | fp16 → fp32 | **24 612** | **1.64×** |
+| cuBLAS, `cublasGemmEx` | fp16 → fp32 | 40 425 | — |
+| cuBLAS, `cublasHgemm` | fp16 → fp16 | 69 823 | — |
 
-**The hand-written fp16 kernel is 8.6× behind the product it should be compared with**,
-and on this card it is slower than the engine's own fp32 kernel, which it beats on the
-3060 Ti. It was written for that card and has not been profiled on this one.
-
-The clock is not the reason. Every row drew 66 to 71 W, at the laptop's limit of 65, and
-within it the two tensor-core kernels held the highest clocks of the table: about
-2 400 MHz, against 1 004 to 1 384 for cuBLAS.
+**The hand-written fp16 kernel is 1.64× behind the product it should be compared with**,
+and 2.5× as fast as the engine's best fp32 kernel.
 
 `cublasGemmEx` is the opponent because it is the same product: fp16 operands and an fp32
 result. Against the fp32 product of the same 2048² matrices both are off by 2.9e-04.
 `cublasHgemm`, which returns halves, is off by 1.7e-03, and by 4.9e-04 at 256², so its
 error grows with the length of the sum. One thing still favours cuBLAS: it is handed
 halves, where the engine's kernel reads fp32 and rounds as it stages.
+
+### Why they were slow: waiting, not multiplying
+
+Up to v0.7.2 the two tensor-core rows of that table read 4 509 and 4 739. The fp16 kernel
+was 8.6× behind cuBLAS and slower than the engine's own fp32 one. The clue was the clock:
+every row draws 66 to 71 W, the laptop's limit, but those two did it at about 2 400 MHz
+where cuBLAS ran between 1 004 and 1 384, as if there were less to do per cycle. They now
+run at about 1 400.
+
+The fp16 kernel on its own, outside the engine, 4096³, changing one thing at a time:
+
+| | ms |
+|---|---|
+| as it was | 27.8 |
+| the bounds check picks the address, instead of deciding whether to read | 11.7 |
+| two blocks per SM, and nothing else | 10.6 |
+| both | 9.5 |
+| both, and four values per read | 5.8 |
+
+**A condition on every read.** `inside ? __float2half(A[i]) : 0` looks like a select, but
+the load must not happen outside the matrix, so each one is conditional. In the fp16
+kernel's machine code the first five loads go out together, and most of the other 27 are
+waited for and converted before the next is asked for. Reading from element 0 when the
+position is outside, and discarding the value, lets them go out in groups.
+
+**One block per SM.** At 182 registers a thread for tf32 and 163 for fp16, a second block
+of 256 threads does not fit, so nothing else ran while the only one waited.
+`__launch_bounds__(256, 2)` holds the compiler to 128. The parity suite now fails if
+either kernel stops fitting twice: nothing about the results would show it.
+
+**Four values per read**, as `vectorized` does, and with its requirement that K and N be
+multiples of 4. Only the fp16 kernel has it. Other shapes read one value at a time and get
+less: 15 745 GFLOP/s at 2050³, 1.9× behind cuBLAS.
+
+The results are the same bits as before, in both kernels, on the nine shapes compared.
+
+**What the remaining 1.64× is, is not known.** Two guesses were measured and neither was
+it. Giving the kernel its operands already in halves, as cuBLAS has them, was worth about
+10%. Reading the next tile while multiplying the current one was worth nothing.
+
+On the 3060 Ti none of this has been measured, and it should not be expected to be worth
+the same. Compiled for that card the two kernels took 200 and 195 registers, so a second
+block did not fit there either; they now take 128. But the reads were a smaller problem:
+compiled for it, the tf32 kernel already issued all 32 loads together, and the fp16
+kernel's went out in groups.
 
 ### The measurement was lying, and the fix is the interesting part
 
@@ -333,18 +377,21 @@ comparable to each other.
 
 `tensorcore` is a full WMMA implementation — 128×128 block tile, 8 warps, each
 owning a 32×64 slab as a 2×4 grid of 16×16×8 tf32 fragments, staged through
-shared memory. It reaches 31.5% of peak. `vectorized`, on the ordinary fp32
-pipes, reaches 46.5%. **The tensor cores lose by 1.5×, and no amount of tuning
-the kernel was going to change that.**
+shared memory. On the 3060 Ti it reached 31.5% of peak, and `vectorized`, on the
+ordinary fp32 pipes, 46.5%. **The tensor cores lose by 1.5×.**
 
-The reason is the hardware, and it is worth knowing before reaching for WMMA at
+An earlier version of this section said that no amount of tuning the kernel was going
+to change that. Tuning has since [doubled it](#why-they-were-slow-waiting-not-multiplying)
+on the 5070 Ti, where it still loses, by 1.10×. The 3060 Ti has not been measured again.
+
+The ceiling is the hardware's, and it is worth knowing before reaching for WMMA at
 all: on GA10x — consumer Ampere — **dense tf32 tensor throughput is the same
 16.2 TFLOP/s as fp32**. The 2× that tensor cores are famous for applies to fp16,
 or to tf32 with structured sparsity, or to the data-centre A100 whose tensor
 cores run at full rate. On a 3060 Ti there is simply no arithmetic headroom for
 a tf32 kernel to exploit, so it pays WMMA's fragment-staging overhead for nothing.
 
-Getting there took three wrong turns, each of which is a real lesson:
+Getting there took four wrong turns, each of which is a real lesson:
 
 1. **A 64×64 block tile, 4 warps.** 4 227 GFLOP/s — slower than the fp32 kernel
    it was meant to beat. Each staged value fed 32 outputs where the fp32 kernel's
@@ -362,8 +409,11 @@ Getting there took three wrong turns, each of which is a real lesson:
    here means plausible numbers in the wrong places, not a crash. The
    exact-integer parity case caught it on 65×33×67 while every tolerance case
    around it still passed.
+4. **A condition on every read, and room for one block per SM.** The first three were
+   found by the kernel being slow or wrong. This one was put down to the card, in this
+   section, until the kernel was taken apart.
 
-That third one is why the parity suite has a case that compares tf32 against fp32
+The third one is why the parity suite has a case that compares tf32 against fp32
 with **no tolerance at all**. tf32 represents integers up to 2048 exactly, so on
 small-integer inputs the tf32 product must equal the fp32 product bit for bit.
 Any error in the fragment indices, the staging, the edge padding or the warp
