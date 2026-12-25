@@ -237,7 +237,10 @@ Tensor Dropout::forward(const Tensor& input) {
     Tensor input_copy = input;
     out.get_impl()->backward_fn = [input_copy, mask](const Tensor& grad_out) mutable {
         Tensor dX(input_copy.shape(), 0.0f, false);
-        for (size_t i = 0; i < dX.size(); ++i) dX.data()[i] = grad_out.data()[i] * (*mask)[i];
+        const float* ENGINE_RESTRICT g = grad_out.data();
+        const float* ENGINE_RESTRICT m = mask->data();
+        float* ENGINE_RESTRICT d = dX.data();
+        for (size_t i = 0, n = dX.size(); i < n; ++i) d[i] = g[i] * m[i];
         input_copy.add_grad(dX);
     };
     return out;
@@ -307,9 +310,9 @@ void Sequential::summary() const {
         size_t n = layers_[i]->num_parameters();
         total += n;
         std::cout << "  [" << i << "] " << std::left << std::setw(32) << layers_[i]->name()
-                  << std::right << std::setw(10) << n << " parametros\n";
+                  << std::right << std::setw(10) << n << " parameters\n";
     }
-    std::cout << "  Total entrenable: " << total << " parametros\n";
+    std::cout << "  Trainable: " << total << " parameters\n";
 }
 
 // ---------------------------------------------------------
@@ -342,6 +345,8 @@ Tensor cross_entropy_loss(const Tensor& logits, const std::vector<size_t>& targe
     // Row-stable softmax and the batch's mean loss in a single pass.
     Tensor probs(logits.shape(), 0.0f, false);
     float total_loss = 0.0f;
+    const float* scores = logits.data();
+    float* p = probs.data();
 
     // Serial for two reasons, either of which would be enough: total_loss is a
     // reduction over the rows, and the loop throws when a label falls out of range
@@ -351,20 +356,20 @@ Tensor cross_entropy_loss(const Tensor& logits, const std::vector<size_t>& targe
     // ponytail: serial; separate validation from reduction if the profile asks.
     for (size_t i = 0; i < N; ++i) {
         if (targets[i] >= C) {
-            throw std::out_of_range("Etiqueta " + std::to_string(targets[i]) +
+            throw std::out_of_range("Label " + std::to_string(targets[i]) +
                                     " outside the range of " + std::to_string(C) + " classes.");
         }
-        const float* row = logits.data() + i * C;
+        const float* row = scores + i * C;
         const float max_v = *std::max_element(row, row + C);
 
         float sum_exp = 0.0f;
         for (size_t j = 0; j < C; ++j) {
             const float e = std::exp(row[j] - max_v);
-            probs.data()[i * C + j] = e;
+            p[i * C + j] = e;
             sum_exp += e;
         }
         for (size_t j = 0; j < C; ++j) {
-            probs.data()[i * C + j] /= sum_exp;
+            p[i * C + j] /= sum_exp;
         }
 
         // shifted log-sum-exp: log p_y = (x_y - max) - log(sum exp(x - max))

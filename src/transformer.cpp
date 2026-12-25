@@ -139,6 +139,9 @@ Tensor LayerNorm::forward(const Tensor& input) {
         const float* h = xhat.data();
         const float* g = gamma_copy.data();
         const float* inv = inv_std.data();
+        float* dx = dX.data();
+        float* dg = dgamma.data();
+        float* db = dbeta.data();
 
         // This loop stays serial deliberately, unlike the forward's. dX is
         // independent per row, but dgamma and dbeta accumulate **across** rows:
@@ -164,9 +167,9 @@ Tensor LayerNorm::forward(const Tensor& input) {
             for (size_t j = 0; j < D; ++j) {
                 const size_t k = i * D + j;
                 const float dxhat = dy[k] * g[j];
-                dX.data()[k] = inv[i] * (dxhat - inv_d * sum_dxhat - h[k] * inv_d * sum_dxhat_h);
-                dgamma.data()[j] += dy[k] * h[k];
-                dbeta.data()[j] += dy[k];
+                dx[k] = inv[i] * (dxhat - inv_d * sum_dxhat - h[k] * inv_d * sum_dxhat_h);
+                dg[j] += dy[k] * h[k];
+                db[j] += dy[k];
             }
         }
 

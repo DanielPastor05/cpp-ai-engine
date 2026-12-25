@@ -52,6 +52,7 @@ TensorImpl::TensorImpl(const std::vector<size_t>& s, const std::vector<float>& d
             "The number of elements in data does not match the given shape.");
     }
 }
+
 namespace {
 
 // What keeps a node's ancestors alive: the edges, and the operands captured by
@@ -99,7 +100,6 @@ TensorImpl::~TensorImpl() {
 void TensorImpl::save_for_backward(const std::shared_ptr<TensorImpl>& operand) {
     saved.push_back({operand, operand->storage.version()});
 }
-
 
 void TensorImpl::compute_strides() {
     strides.resize(shape.size());
@@ -272,8 +272,11 @@ float& Tensor::operator()(const std::vector<size_t>& indices) {
     return impl_->storage[get_flat_index(indices)];
 }
 
+// as_const, because impl_ is a shared_ptr and does not pass its constness on: the
+// plain expression picks Storage's mutable operator[], which marks the device copy
+// stale. Reading one value made the next kernel upload the whole tensor again.
 const float& Tensor::operator()(const std::vector<size_t>& indices) const {
-    return impl_->storage[get_flat_index(indices)];
+    return std::as_const(impl_->storage)[get_flat_index(indices)];
 }
 
 float& Tensor::operator()(size_t row, size_t col) {
@@ -289,7 +292,7 @@ const float& Tensor::operator()(size_t row, size_t col) const {
         throw std::out_of_range("Index (" + std::to_string(row) + ", " + std::to_string(col) +
                                 ") out of range for a tensor " + shape_str() + ".");
     }
-    return impl_->storage[row * shape()[1] + col];
+    return std::as_const(impl_->storage)[row * shape()[1] + col];
 }
 
 float& Tensor::at(size_t flat_index) {
@@ -297,7 +300,7 @@ float& Tensor::at(size_t flat_index) {
 }
 
 const float& Tensor::at(size_t flat_index) const {
-    return impl_->storage.at(flat_index);
+    return std::as_const(impl_->storage).at(flat_index);
 }
 
 const std::vector<size_t>& Tensor::shape() const {
@@ -438,18 +441,20 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
     // The winning position of each reduction, for routing the gradient
     std::vector<size_t> argmax(res.size(), 0);
 
+    const float* ENGINE_RESTRICT src = data();
+    float* ENGINE_RESTRICT dst = res.data();
     for (size_t o = 0; o < v.outer; ++o) {
         for (size_t i = 0; i < v.inner; ++i) {
-            float best = data()[o * v.axis_len * v.inner + i];
+            float best = src[o * v.axis_len * v.inner + i];
             size_t best_a = 0;
             for (size_t a = 1; a < v.axis_len; ++a) {
-                const float value = data()[(o * v.axis_len + a) * v.inner + i];
+                const float value = src[(o * v.axis_len + a) * v.inner + i];
                 if (value > best) {
                     best = value;
                     best_a = a;
                 }
             }
-            res.data()[o * v.inner + i] = best;
+            dst[o * v.inner + i] = best;
             argmax[o * v.inner + i] = (o * v.axis_len + best_a) * v.inner + i;
         }
     }
@@ -460,9 +465,9 @@ Tensor Tensor::max(size_t axis, bool keepdim) const {
         res.impl_->backward_fn = [self_copy, argmax](const Tensor& grad_out) mutable {
             // Only the maximum influenced the output
             Tensor dX(self_copy.shape(), 0.0f, false);
-            for (size_t k = 0; k < argmax.size(); ++k) {
-                dX.data()[argmax[k]] += grad_out.data()[k];
-            }
+            const float* ENGINE_RESTRICT g = grad_out.data();
+            float* ENGINE_RESTRICT d = dX.data();
+            for (size_t k = 0; k < argmax.size(); ++k) d[argmax[k]] += g[k];
             self_copy.add_grad(dX);
         };
     }
@@ -557,11 +562,11 @@ void Tensor::copy_into(const Tensor& src, size_t axis, size_t start) {
         throw std::invalid_argument(
             "copy_into writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
 
 #ifdef ENGINE_CUDA
-    impl_->storage.bump_version();
     // No size threshold. The alternative to a small device copy is not a cheap
     // host loop -- it is pulling the destination down, writing, and pushing it
     // back, which for a cache is the entire cache over PCIe to append one
@@ -624,11 +629,11 @@ void Tensor::copy_into_rows(const Tensor& src, size_t axis, const std::vector<si
         throw std::invalid_argument(
             "copy_into_rows writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
     // Everything between the row axis and the written axis. For a key/value
     // cache of (batch, heads, positions, head_dim) written along positions, this
-    impl_->storage.bump_version();
     // is the heads: every head of a row shares that row's offset.
     const size_t per_row = v.outer / rows;
 
@@ -708,11 +713,11 @@ void Tensor::scatter_rows(const Tensor& src, size_t axis, const std::vector<size
         throw std::invalid_argument(
             "scatter_rows writes in place and cannot run on a tensor that requires grad.");
     }
+    impl_->storage.bump_version();
 
     const AxisView v = axis_view(shape(), axis);
     const size_t per_row = v.outer / shape()[0];
 
-    impl_->storage.bump_version();
 #ifdef ENGINE_CUDA
     if (cuda::ops::scatter_rows(storage(), src.storage(), rows, per_row, v.axis_len, count,
                                 into.data(), offsets.data(), v.inner)) {
@@ -937,10 +942,12 @@ Tensor Tensor::select_rows(const std::vector<size_t>& indices) const {
             // Inverse scatter: each row returns its gradient to the source row. The += is
             // necessary because an index may repeat.
             Tensor dX(self_copy.shape(), 0.0f, false);
+            const float* g = grad_out.data();
+            float* d = dX.data();
             for (size_t i = 0; i < idx_copy.size(); ++i) {
-                for (size_t j = 0; j < row_size; ++j) {
-                    dX.data()[idx_copy[i] * row_size + j] += grad_out.data()[i * row_size + j];
-                }
+                const float* ENGINE_RESTRICT from = g + i * row_size;
+                float* ENGINE_RESTRICT to = d + idx_copy[i] * row_size;
+                for (size_t j = 0; j < row_size; ++j) to[j] += from[j];
             }
             self_copy.add_grad(dX);
         };

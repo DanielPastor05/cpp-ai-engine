@@ -153,8 +153,11 @@ private:
     float min_lr_;
 };
 
-// Ramps up linearly from near zero over warmup_epochs and then decays along a
-// cosine. It is the usual recipe for training Transformers.
+// Ramps up linearly over warmup_epochs and then decays along a cosine. It is the
+// usual recipe for training Transformers.
+//
+// Constructing it already sets the first epoch's rate, base / (warmup + 1), so
+// the usual loop -- train an epoch, then step() -- warms up from the start.
 class WarmupCosineLR : public Scheduler {
 public:
     WarmupCosineLR(Optimizer& optimizer, size_t warmup_epochs, size_t total_epochs,

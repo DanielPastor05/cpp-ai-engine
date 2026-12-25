@@ -38,21 +38,24 @@ namespace {
 // identical -- the buffer is still filled, just over pages that are already
 // resident -- and removes the part that was never doing anything.
 //
-// ponytail: one free list per exact count, and a cap. Sizes recur exactly in a
-// training loop, so exact matching hits; a size-class allocator would serve
-// irregular workloads better and is the upgrade if one ever turns up.
+// One free list per exact count, and a cap. Sizes recur exactly in a training
+// loop, so exact matching hits. When the cap is reached the least recently used
+// size is dropped: without that, a program whose shapes vary filled the pool with
+// sizes it never asked for again and recycled nothing from then on.
 class BufferPool {
 public:
     std::vector<float> take(size_t count) {
         if (count == 0) return {};
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto it = free_.find(count);
-        if (it == free_.end() || it->second.empty()) {
+        if (it == free_.end()) {
             ++fresh_;
             return {};
         }
-        std::vector<float> buffer = std::move(it->second.back());
-        it->second.pop_back();
+        std::vector<float> buffer = std::move(it->second.buffers.back());
+        it->second.buffers.pop_back();
+        it->second.last_used = ++clock_;
+        if (it->second.buffers.empty()) free_.erase(it);
         pooled_ -= count;
         ++recycled_;
         return buffer;
@@ -71,12 +74,27 @@ public:
         const size_t count = buffer.size();
         if (count == 0) return;
         const std::lock_guard<std::mutex> lock(mutex_);
-        // Over the cap the buffer is simply let go, which frees it the ordinary
-        // way. Without this a program that allocates one enormous tensor and never
-        // asks for that shape again would hold it for the rest of the run.
-        if (pooled_ + count > cap_floats()) return;
+        // A buffer larger than the whole pool is simply let go, which frees it the
+        // ordinary way.
+        if (count > cap_floats()) return;
+        while (pooled_ + count > cap_floats()) {
+            // Linear in the number of distinct sizes, and only when full.
+            auto oldest = free_.end();
+            for (auto it = free_.begin(); it != free_.end(); ++it) {
+                if (it->first == count) continue;
+                if (oldest == free_.end() || it->second.last_used < oldest->second.last_used) {
+                    oldest = it;
+                }
+            }
+            // Everything held is already this size: one more would not help.
+            if (oldest == free_.end()) return;
+            pooled_ -= oldest->first * oldest->second.buffers.size();
+            free_.erase(oldest);
+        }
         pooled_ += count;
-        free_[count].push_back(std::move(buffer));
+        FreeList& list = free_[count];
+        list.buffers.push_back(std::move(buffer));
+        list.last_used = ++clock_;
     }
 
     // How much the pool may hold, in bytes. 128 MB by default; override with
@@ -108,8 +126,15 @@ public:
     }
 
 private:
+    // Never empty: a list is erased with its last buffer.
+    struct FreeList {
+        std::vector<std::vector<float>> buffers;
+        uint64_t last_used = 0;
+    };
+
     std::mutex mutex_;
-    std::unordered_map<size_t, std::vector<std::vector<float>>> free_;
+    std::unordered_map<size_t, FreeList> free_;
+    uint64_t clock_ = 0;
     size_t pooled_ = 0;
     size_t fresh_ = 0;
     size_t recycled_ = 0;
@@ -171,7 +196,13 @@ Storage::Storage(const Storage& other) : buf_(std::make_shared<Buffer>()) {
     buf_->fill = other.buf_->fill;
     // An unmaterialised source has nothing to copy: the copy inherits the same
     // description and allocates when it is read, exactly as the original would.
-    if (other.buf_->host.size() == other.buf_->count) buf_->host = other.host();
+    bool has_values = other.buf_->host.size() == other.buf_->count;
+#ifdef ENGINE_CUDA
+    // Nor is a source whose values are only on the device: it has never needed a
+    // host mirror, and without this the copy read as zeros.
+    has_values = has_values || !other.buf_->host_valid;
+#endif
+    if (has_values) buf_->host = other.host();
 }
 
 // Copy and move: the copy constructor already knows how to duplicate a buffer,

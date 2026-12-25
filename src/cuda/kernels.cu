@@ -539,10 +539,10 @@ __global__ void maxpool_windows_grad(const float* __restrict__ argmax, const flo
 
         float acc = 0.0f;
         for (long long oh = oh_lo; oh <= oh_hi; ++oh) {
-            for (long long ow = ow_lo; ow <= ow_hi; ++ow) {
             const long long ki = hp - oh * d.stride;
-                const long long out_idx = ((b * d.channels + c) * d.out_h + oh) * d.out_w + ow;
+            for (long long ow = ow_lo; ow <= ow_hi; ++ow) {
                 const long long kj = wp - ow * d.stride;
+                const long long out_idx = ((b * d.channels + c) * d.out_h + oh) * d.out_w + ow;
                 // Only adds if this window chose precisely this pixel.
                 if ((long long)argmax[out_idx] == ki * d.kernel_w + kj) acc += g[out_idx];
             }
@@ -1645,7 +1645,6 @@ bool layernorm(const Storage& x, const Storage& gamma, const Storage& beta, Stor
         inv_std.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
     return true;
 }
 
@@ -1679,7 +1678,6 @@ bool layernorm_backward(const Storage& grad_out, const Storage& xhat, const Stor
         dx.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
 
     // Stage two: sum the per-block partials in index order. This is exactly
     // sum_over_axis with outer=1 over `blocks` slices of `cols`, which is the
@@ -1691,7 +1689,6 @@ bool layernorm_backward(const Storage& grad_out, const Storage& xhat, const Stor
         dgamma.revert_device_write();
         return false;
     }
-    detail::note_kernel_launched();
 
     sum_over_axis<<<grid_for(n), kBlock>>>(db_partial, dbeta.device_write(), (long long)blocks, n,
                                            n);
