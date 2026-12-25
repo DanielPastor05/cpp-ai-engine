@@ -294,6 +294,35 @@ bool softmax(const Storage& x, Storage& out, size_t rows, size_t cols);
 bool softmax_backward(const Storage& y, const Storage& grad_out, Storage& out, size_t rows,
                       size_t cols);
 
+// The operations of include/engine/decoder.hpp, which says what each computes. The
+// kernels are in src/cuda/kernels_decoder.cu.
+
+// `ids` are row numbers held as floats, already checked against the table.
+bool embed(const Storage& table, const Storage& ids, Storage& out, size_t width);
+// `weight` is (cols, inner_dim). Declines an inner_dim that is not a whole number of
+// float4.
+bool project(const Storage& x, const Storage& weight, Storage& out, size_t rows, size_t inner_dim,
+             size_t cols);
+bool rms_norm(const Storage& x, const Storage& weight, Storage& out, size_t rows, size_t cols,
+              float eps);
+bool gated_silu(const Storage& gate, const Storage& up, Storage& out);
+bool apply_rotary(const Storage& x, const Storage& table, Storage& out, size_t rows, size_t seq,
+                  size_t heads, size_t head_dim, const size_t* at);
+
+struct AttentionShape {
+    size_t rows;
+    size_t seq;
+    size_t heads;
+    size_t kv_heads;
+    size_t head_dim;
+    size_t capacity;
+};
+// Declines a history longer than its scores have room for, and a head that is not a
+// whole number of float4 or is wider than a warp of them.
+bool cached_attention(const Storage& query, const Storage& keys, const Storage& values,
+                      Storage& out, const AttentionShape& shape, const size_t* slots,
+                      const size_t* at);
+
 }  // namespace ops
 }  // namespace cuda
 }  // namespace engine

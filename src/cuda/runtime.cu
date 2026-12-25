@@ -410,6 +410,12 @@ void copy_device_to_device(float* dst, const float* src, size_t elements) {
           "cudaMemcpy D2D");
 }
 
+// Not counted as a transfer: nothing crosses.
+void zero_on_device(float* dst, size_t elements) {
+    if (elements == 0) return;
+    check(cudaMemset(dst, 0, elements * sizeof(float)), "cudaMemset");
+}
+
 void copy_to_host(float* dst, const float* src, size_t elements) {
     if (elements == 0) return;
     const auto start = std::chrono::steady_clock::now();

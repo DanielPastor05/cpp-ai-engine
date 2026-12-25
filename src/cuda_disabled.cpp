@@ -127,6 +127,9 @@ void copy_to_host(float*, const float*, size_t) {
 void copy_device_to_device(float*, const float*, size_t) {
     throw std::logic_error("The engine was built without CUDA: there is no device memory.");
 }
+void zero_on_device(float*, size_t) {
+    throw std::logic_error("The engine was built without CUDA: there is no device memory.");
+}
 
 }  // namespace detail
 
@@ -218,6 +221,26 @@ bool softmax(const Storage&, Storage&, size_t, size_t) {
     return false;
 }
 bool softmax_backward(const Storage&, const Storage&, Storage&, size_t, size_t) {
+    return false;
+}
+bool embed(const Storage&, const Storage&, Storage&, size_t) {
+    return false;
+}
+bool project(const Storage&, const Storage&, Storage&, size_t, size_t, size_t) {
+    return false;
+}
+bool rms_norm(const Storage&, const Storage&, Storage&, size_t, size_t, float) {
+    return false;
+}
+bool gated_silu(const Storage&, const Storage&, Storage&) {
+    return false;
+}
+bool apply_rotary(const Storage&, const Storage&, Storage&, size_t, size_t, size_t, size_t,
+                  const size_t*) {
+    return false;
+}
+bool cached_attention(const Storage&, const Storage&, const Storage&, Storage&,
+                      const AttentionShape&, const size_t*, const size_t*) {
     return false;
 }
 

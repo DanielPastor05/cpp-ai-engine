@@ -105,6 +105,7 @@ struct Probe {
 };
 
 void collect_matmul_probes(std::vector<Probe>& out);
+void collect_decoder_probes(std::vector<Probe>& out);
 
 }  // namespace shared
 

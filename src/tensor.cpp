@@ -1,4 +1,5 @@
 #include "engine/tensor.hpp"
+#include "engine/cuda.hpp"
 #include "tensor_detail.hpp"
 #include "engine/autograd.hpp"
 #include "engine/detail/restrict.hpp"
@@ -953,6 +954,17 @@ Tensor Tensor::select_rows(const std::vector<size_t>& indices) const {
         };
     }
     return res;
+}
+
+bool cuda::to_device(Tensor& tensor) {
+#ifdef ENGINE_CUDA
+    if (!enabled() || tensor.size() == 0) return false;
+    tensor.storage().move_to_device();
+    return true;
+#else
+    (void)tensor;
+    return false;
+#endif
 }
 
 }  // namespace engine

@@ -1783,8 +1783,9 @@ std::vector<KernelOccupancy> occupancy_report() {
         {"softmax_rows", (const void*)softmax_rows, kBlock},
     };
     // The matmul kernels live in another translation unit's anonymous
-    // namespace, so their addresses are not nameable here.
+    // namespace, so their addresses are not nameable here. Nor are the decoder's.
     shared::collect_matmul_probes(probes);
+    shared::collect_decoder_probes(probes);
 
     const double warps_per_sm = prop.maxThreadsPerMultiProcessor / 32.0;
 

@@ -119,9 +119,15 @@ public:
     // in matmul, which accumulates into an output it assumes is zeroed.
     void revert_device_write();
 
+    // Leaves the device's copy as the only one. The host's comes back, by a
+    // transfer, the next time something reads it.
+    void move_to_device();
+
     // True if the most recent valid copy is on the device. Used by the test
     // suite and by dispatch decisions, never by correctness.
     bool resident_on_device() const { return buf_->device_valid; }
+#else
+    bool resident_on_device() const { return false; }
 #endif
 
 private:

@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace engine {
+
+class Tensor;
+
 namespace cuda {
 
 // ---------------------------------------------------------
@@ -27,6 +30,13 @@ bool available();
 // tests use it to compute the same expression both ways and compare.
 bool enabled();
 void set_enabled(bool on);
+
+// Puts a tensor on the card and gives its host memory back, and says whether it did:
+// not without a card, nor with the backend off. For what is written once and read by
+// every step after, such as a model's weights -- the engine keeps both copies of a
+// tensor otherwise, and two of a few gigabytes is one too many. Reading the values
+// from the program still works, and brings them back.
+bool to_device(Tensor& tensor);
 
 struct DeviceInfo {
     std::string name;
@@ -248,6 +258,7 @@ void copy_to_host(float* dst, const float* src, size_t elements);
 // TransferStats: those figures measure PCIe, and putting a copy that never
 // crosses it in there would stop the number meaning what it claims to.
 void copy_device_to_device(float* dst, const float* src, size_t elements);
+void zero_on_device(float* dst, size_t elements);
 
 }  // namespace detail
 

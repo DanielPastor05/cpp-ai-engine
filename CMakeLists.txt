@@ -23,6 +23,7 @@ set(SOURCES
     src/serialize.cpp
     src/safetensors.cpp
     src/json.cpp
+    src/decoder.cpp
     src/data.cpp
     src/parallel.cpp
     src/storage.cpp
@@ -66,7 +67,8 @@ if(ENGINE_CUDA)
     # product came out into its own unit because it is the family nothing else
     # calls into; src/cuda/kernels_common.cuh carries what the two share, and
     # says why four helpers had to gain external linkage to make the split safe.
-    list(APPEND SOURCES src/cuda/runtime.cu src/cuda/kernels.cu src/cuda/kernels_matmul.cu)
+    list(APPEND SOURCES src/cuda/runtime.cu src/cuda/kernels.cu src/cuda/kernels_matmul.cu
+                 src/cuda/kernels_decoder.cu)
     message(STATUS "CUDA backend enabled (architectures: ${CMAKE_CUDA_ARCHITECTURES})")
 endif()
 

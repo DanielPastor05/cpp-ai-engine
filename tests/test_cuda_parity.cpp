@@ -17,6 +17,7 @@
 #include "test_support.hpp"
 
 #include "engine/cuda.hpp"
+#include "engine/decoder.hpp"
 #include "engine/detail/cuda_ops.hpp"
 #include "engine/transformer.hpp"
 
@@ -1547,6 +1548,52 @@ void run_cuda_parity_tests() {
             pool(big).sum().backward();
             return big.grad();
         });
+    }
+    // --- the decoder's operations, at the sizes of a real model ---
+    //
+    // tests/test_qwen3.cpp holds them to their definitions on small ones. What is left
+    // for here is what only size brings: rows past one block, a last block half full, a
+    // width that is not a whole number of loads.
+    {
+        engine::autograd::NoGradGuard no_grad;
+        engine::manual_seed(23);
+        struct Case {
+            size_t rows, in, out;
+        };
+        const Case cases[] = {{1, 1024, 2048},  {16, 1024, 1024}, {17, 3072, 1024}, {5, 3072, 100},
+                              {40, 1024, 3072}, {3, 100, 70},     {33, 1028, 65},   {2, 4, 5000},
+                              {200, 1024, 256}, {600, 512, 300}};
+        for (const Case& c : cases) {
+            const Tensor x = Tensor::randn({c.rows, c.in});
+            const Tensor w = Tensor::randn({c.out, c.in}, 0.0f, 0.1f);
+            compare("project " + std::to_string(c.rows) + "x" + std::to_string(c.in) + " by (" +
+                        std::to_string(c.out) + ", " + std::to_string(c.in) + ")",
+                    [&] { return nn::project(x, w); });
+        }
+
+        const Tensor wide = Tensor::randn({700, 1024});
+        const Tensor scales = Tensor::randn({1024});
+        compare("rms_norm (700,1024)", [&] { return nn::rms_norm(wide, scales, 1e-6f); });
+        const Tensor heads = Tensor::randn({3, 50, 16, 128});
+        const Tensor one = Tensor::randn({128});
+        compare("rms_norm (3,50,16,128)", [&] { return nn::rms_norm(heads, one, 1e-6f); });
+        const Tensor gate = Tensor::randn({130, 3072}, 0.0f, 4.0f);
+        const Tensor up = Tensor::randn({130, 3072});
+        compare("gated_silu (130,3072)", [&] { return nn::gated_silu(gate, up); });
+        const Tensor turns = nn::rotary_table(300, 128, 1e6);
+        compare("apply_rotary (3,50,16,128)",
+                [&] { return nn::apply_rotary(heads, turns, {0, 7, 250}); });
+
+        Tensor table = Tensor::randn({500, 1024});
+        Tensor keys = Tensor::randn({4, 300, 8, 128});
+        Tensor values = Tensor::randn({4, 300, 8, 128});
+        cuda::to_device(table);
+        cuda::to_device(keys);
+        cuda::to_device(values);
+        const Tensor ids({2, 3}, std::vector<float>{499, 0, 1, 250, 250, 3});
+        compare("embed (2,3) from (500,1024)", [&] { return nn::embed(table, ids); });
+        compare("cached_attention, 16 heads to 8, up to 300 positions",
+                [&] { return nn::cached_attention(heads, keys, values, {3, 0, 1}, {0, 7, 250}); });
     }
     {
         cuda::set_enabled(true);
