@@ -17,9 +17,9 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace engine {
 
@@ -544,42 +544,51 @@ Tensor Tensor::matmul(const Tensor& B) const {
         // Measured both ways on the Transformer example: without the branch 18.7 s,
         // with it 15.9 s.
         //
+        // So it skips when a quarter of A is zero, which is about where that evens out,
+        // and dense data goes through a loop with no branch in it.
+        //
         // It is only sound when B is finite: 0 x NaN is NaN, and skipping it made the
         // CPU report a clean zero where the GPU, which never skips, reported the NaN.
-        // Checking costs one pass over B, against M passes for the product itself, so
-        // below a handful of rows it does not skip and does not check either.
-        //
-        // The inner loop is a dozen instructions on small matrices, and a second
-        // condition in it cost 25% there. So "do not skip" is a value to compare
-        // against rather than a flag: nothing is equal to a NaN.
-        const float skipped = (M >= 8 && all_finite(b_data, B.size()))
-                                  ? 0.0f
-                                  : std::numeric_limits<float>::quiet_NaN();
+        // Finding out costs a pass over B, so there has to be more than that to save.
+        const size_t zeros = count_zeros(a_data, size());
+        const bool skip =
+            zeros * 4 >= size() && zeros * N > B.size() && all_finite(b_data, B.size());
 
         // The split goes by output row: each row is computed by a single thread from
         // start to finish, so the accumulation order never changes and the result is
         // identical bit for bit whatever the thread count.
         const size_t rows = batch * M;
-        parallel::parallel_for(
-            rows, matmul_rows_per_thread(rows, K, N), [&, skipped](size_t from, size_t to) {
-                for (size_t row = from; row < to; ++row) {
-                    const size_t b = row / M;
-                    const size_t i = row % M;
+        const auto product = [&](auto skip_zeros) {
+            parallel::parallel_for(
+                rows, matmul_rows_per_thread(rows, K, N), [&](size_t from, size_t to) {
+                    for (size_t row = from; row < to; ++row) {
+                        const size_t b = row / M;
+                        const size_t i = row % M;
 
-                    const float* ENGINE_RESTRICT a_row = a_data + b * a_stride + i * K;
-                    const float* ENGINE_RESTRICT bm = b_data + b * b_stride;
-                    float* ENGINE_RESTRICT c_row = c_data + b * M * N + i * N;
+                        const float* ENGINE_RESTRICT a_row = a_data + b * a_stride + i * K;
+                        const float* ENGINE_RESTRICT bm = b_data + b * b_stride;
+                        float* ENGINE_RESTRICT c_row = c_data + b * M * N + i * N;
 
-                    for (size_t k = 0; k < K; ++k) {
-                        const float a_ik = a_row[k];
-                        if (a_ik == skipped) continue;
-                        const float* ENGINE_RESTRICT b_row = bm + k * N;
-                        for (size_t j = 0; j < N; ++j) {
-                            c_row[j] += a_ik * b_row[j];
+                        for (size_t k = 0; k < K; ++k) {
+                            const float a_ik = a_row[k];
+                            if constexpr (decltype(skip_zeros)::value) {
+                                if (a_ik == 0.0f) continue;
+                            }
+                            const float* ENGINE_RESTRICT b_row = bm + k * N;
+                            for (size_t j = 0; j < N; ++j) {
+                                c_row[j] += a_ik * b_row[j];
+                            }
                         }
                     }
-                }
-            });
+                });
+        };
+        // Two loops and not a condition inside one: it is a dozen instructions on small
+        // matrices, and anything more in it than a comparison with zero costs 25% there.
+        if (skip) {
+            product(std::true_type{});
+        } else {
+            product(std::false_type{});
+        }
     }
 
     if (req_g) {

@@ -172,8 +172,9 @@ Measured three ways on the real example, not on synthetic data:
 | Hoisted row pointers + `restrict`, **with** branch | **15.9 s** |
 
 The winning combination keeps the branch *and* adds the vectorisation hints.
-The reasoning is recorded in a comment in `src/tensor.cpp` so nobody
-"optimises" it away again.
+The reasoning is recorded in a comment in `src/tensor_ops.cpp` so nobody
+"optimises" it away again. Later the two loops were both kept, and the share of
+zeros in A decides which one runs.
 
 **Lesson.** A micro-benchmark measures the data you gave it. Benchmark the
 workload you actually have.

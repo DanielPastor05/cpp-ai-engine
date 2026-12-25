@@ -68,6 +68,10 @@ Measured on the real example rather than on synthetic data:
 | Hoisted + `restrict`, no branch | 18.7 s |
 | Hoisted + `restrict`, with branch | **15.9 s** |
 
+Since then the product counts the zeros in A first, and takes the loop with the branch
+only when a quarter of them are. It also takes the one without when B holds a NaN or an
+infinity, because skipping `0 x NaN` hides it.
+
 ### The branch is also why register tiling does not pay, which took a while to see
 
 The loop above writes into `c_row[j]`, so C is loaded from memory and stored back

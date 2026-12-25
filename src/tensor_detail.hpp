@@ -53,6 +53,20 @@ constexpr size_t kMatmulChunkWork = 1u << 16;
 
 using parallel::kElementsPerThread;
 
+// How many values are exactly zero, of either sign. Taking one from the bits without
+// their sign borrows into the top bit for a zero and for nothing else. Written as a
+// comparison of floats, MSVC makes a branch of it, and on the output of a ReLU that is
+// a branch nothing can predict.
+inline size_t count_zeros(const float* values, size_t count) {
+    uint32_t zeros = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t bits;
+        std::memcpy(&bits, values + i, sizeof(bits));
+        zeros += ((bits & 0x7FFFFFFFu) - 1u) >> 31;
+    }
+    return zeros;
+}
+
 // Whether every value is finite. An exponent of all ones -- infinity or NaN --
 // carries into the sign bit when one is added to it, and no other does. No
 // comparison and no early exit: this is the form the compiler vectorises, and the
