@@ -186,7 +186,7 @@ int main() {
     engine::manual_seed(7);
     nn::Sequential mlp{nn::make<nn::Flatten>(), nn::make<nn::Linear>(kImageSize * kImageSize, 12),
                        nn::make<nn::ReLU>(), nn::make<nn::Linear>(12, kNumClasses)};
-    std::cout << "\nMLP de referencia (parametros comparables):\n";
+    std::cout << "\nReference MLP (comparable parameters):\n";
     mlp.summary();
     std::cout << "\n";
 
@@ -202,13 +202,13 @@ int main() {
     const float mlp_acc = train("MLP with Adam", mlp, mlp_opt, X, y, X_test, y_test, 8, 32);
 
     // ---------------------------------------------------------
-    // 5. Resumen
+    // 5. Summary
     // ---------------------------------------------------------
-    std::cout << "--- 5. Resumen ---\n";
+    std::cout << "--- 5. Summary ---\n";
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "  CNN (" << cnn.num_parameters() << " parametros) : " << cnn_acc * 100.0f
+    std::cout << "  CNN (" << cnn.num_parameters() << " parameters) : " << cnn_acc * 100.0f
               << "% on the test set\n";
-    std::cout << "  MLP (" << mlp.num_parameters() << " parametros) : " << mlp_acc * 100.0f
+    std::cout << "  MLP (" << mlp.num_parameters() << " parameters) : " << mlp_acc * 100.0f
               << "% on the test set\n\n";
 
     std::cout << "Phase 4 (convolutional networks) complete.\n";

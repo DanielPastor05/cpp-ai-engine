@@ -4,7 +4,7 @@
 # a consumer card that measures temperature as much as code: by the time the
 # fifth kernel runs, the clocks have dropped, and the table's own row ordering
 # biases its conclusion. Measured on an RTX 3060 Ti, the same kernel came out at
-# 4888 GFLOP/s inside a sweep and 7903 GFLOP/s on its own -- a factor of 1.6,
+# 4888 GFLOP/s inside a sweep and 7660 GFLOP/s on its own -- a factor of 1.6,
 # which is larger than most of the differences the table is trying to show.
 #
 # This runs each kernel in a fresh process with a pause between, and keeps the
@@ -32,7 +32,7 @@ Write-Host "One process per kernel, 2 s between them."
 Write-Host ""
 Write-Host ("  {0,-14} {1,12} {2,11}" -f "kernel", "GFLOP/s", "% of peak")
 
-foreach ($kernel in @("naive", "tiled", "register", "vectorized", "tensorcore", "cublas")) {
+foreach ($kernel in @("naive", "tiled", "register", "vectorized", "tensorcore", "tensorcore-fp16", "cublas")) {
     $bestG = 0.0
     $bestPct = ""
     for ($i = 0; $i -lt $Repeats; $i++) {

@@ -5,7 +5,7 @@
 # a consumer card that measures temperature as much as code: by the time the
 # fifth kernel runs, the clocks have dropped, and the table's own row ordering
 # biases its conclusion. Measured on an RTX 3060 Ti, the same kernel came out at
-# 4888 GFLOP/s inside a sweep and 7903 GFLOP/s on its own -- a factor of 1.6,
+# 4888 GFLOP/s inside a sweep and 7660 GFLOP/s on its own -- a factor of 1.6,
 # which is larger than most of the differences the table is trying to show.
 #
 # This runs each kernel in a fresh process with a pause between, and keeps the
@@ -30,7 +30,7 @@ echo "One process per kernel, 2 s between them."
 echo
 printf '  %-14s %12s %11s\n' kernel GFLOP/s '% of peak'
 
-for kernel in naive tiled register vectorized tensorcore cublas; do
+for kernel in naive tiled register vectorized tensorcore tensorcore-fp16 cublas; do
     best=""
     for _ in $(seq "$REPEATS"); do
         line=$("$BIN" "--kernel=$kernel" "--size=$SIZE" "--iters=$ITERS" 2>/dev/null |

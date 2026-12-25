@@ -100,14 +100,30 @@ def measure_pytorch(args, reps=3):
     return best, f"best of {reps}"
 
 
+# The published claim, and the name bench_matmul's --kernel= takes for it.
+KERNELS = {
+    "matmul-vectorized": "vectorized",
+    "matmul-fp16": "fp16",
+    "matmul-tf32": "tensorcore",
+    "matmul-cublas": "cublas",
+}
+
+
 def measure_matmul(kernel):
     exe = binary("build-cuda", "bench_matmul")
     if exe is None:
         return None, "build-cuda/bench_matmul not built"
-    flag = "--kernel=" + kernel if kernel != "cublas" else "--cublas"
-    text = run([exe, "--size=4096", flag])
+    text = run([exe, "--size=4096", "--kernel=" + kernel])
     m = re.search(r"\d+\.\d+ ms\s+([\d.]+)\s", text)
     return (float(m.group(1)), "4096 cubed") if m else (None, "could not parse output")
+
+
+def measure_accuracy():
+    exe = binary("build", "mnist_demo")
+    if exe is None:
+        return None, "build/mnist_demo not built"
+    value = final_accuracy(run([exe]))
+    return (value, "one run") if value is not None else (None, "could not parse output")
 
 
 MEASUREMENTS = {
@@ -116,11 +132,55 @@ MEASUREMENTS = {
     "mnist-pytorch-cpu": lambda a: measure_pytorch(["--device", "cpu"]),
     "mnist-pytorch-cuda": lambda a: measure_pytorch([]),
     "mnist-pytorch-cuda-tf32": lambda a: measure_pytorch(["--tf32"]),
-    "matmul-vectorized": lambda a: (None, "skipped by --quick") if a.quick
-                                   else measure_matmul("vectorized"),
-    "matmul-cublas": lambda a: (None, "skipped by --quick") if a.quick
-                               else measure_matmul("cublas"),
+    "mnist-accuracy": lambda a: measure_accuracy(),
 }
+for _claim, _kernel in KERNELS.items():
+    MEASUREMENTS[_claim] = lambda a, k=_kernel: (
+        (None, "skipped by --quick") if a.quick else measure_matmul(k))
+
+# For each row this project implements, a row on the same device that it does not.
+# A regression in one of these kernels cannot also slow PyTorch or cuBLAS down, so
+# whatever moves the control is the machine: a loaded box, a warm card, or a
+# different one entirely.
+CONTROLS = {
+    "mnist-engine-cpu": "mnist-pytorch-cpu",
+    "mnist-engine-cuda": "mnist-pytorch-cuda",
+    "matmul-vectorized": "matmul-cublas",
+    "matmul-fp16": "matmul-cublas",
+    "matmul-tf32": "matmul-cublas",
+}
+NOT_OURS = {"mnist-pytorch-cpu", "mnist-pytorch-cuda", "mnist-pytorch-cuda-tf32", "matmul-cublas"}
+
+
+def slowdown(value, expected, unit):
+    """How many times slower than published. Above 1 is always worse, whatever the unit."""
+    return expected / value if unit == "GFLOP/s" else value / expected
+
+
+def judge(rows):
+    """{id: (slowdown, tolerance)} -> {id: "ok" | "machine" | "DRIFT"}.
+
+    A row outside its tolerance is forgiven only if its own control moved with it:
+    what is left after dividing by the control has to be within tolerance. Without
+    a control there is no evidence about the machine, and nothing is forgiven.
+    """
+    verdict = {}
+    for row, (ratio, tolerance) in rows.items():
+        control = rows.get(CONTROLS.get(row))
+        if abs(ratio - 1) <= tolerance:
+            verdict[row] = "ok"
+        elif row in NOT_OURS:
+            verdict[row] = "machine"
+        elif control is not None and abs(ratio / control[0] - 1) <= tolerance:
+            verdict[row] = "machine"
+        else:
+            verdict[row] = "DRIFT"
+    return verdict
+
+
+def load_claims():
+    with open(CLAIMS, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def main():
@@ -129,14 +189,13 @@ def main():
                     help="skip the 4096-cubed matmul rows")
     args = ap.parse_args()
 
-    with open(CLAIMS, encoding="utf-8") as f:
-        data = json.load(f)
+    data = load_claims()
 
     print(f"Machine on record: {data['machine']['cpu']} + {data['machine']['gpu']}")
     print("If yours is not that one, expect these to differ and do not 'fix' the")
     print("documents to match your hardware.\n")
 
-    drifted, skipped, offsets, ok = [], [], [], 0
+    rows, lines, skipped, failures = {}, [], [], []
     for claim in data["claims"]:
         if claim["id"] not in MEASUREMENTS:
             continue
@@ -144,20 +203,22 @@ def main():
         expected, unit = claim["value"], claim["unit"]
         if value is None:
             skipped.append(f"{claim['id']}: {note}")
-            print(f"  {'-':>9}  {claim['id']:<26} skipped: {note}")
             continue
-        signed = (value - expected) / expected
-        off = abs(signed)
-        offsets.append(signed)
-        mark = "ok" if off <= claim["tolerance"] else "DRIFT"
-        print(f"  {value:9.2f}  {claim['id']:<26} published {expected} {unit}, "
-              f"off by {off * 100:.1f}%  [{mark}]  ({note})")
-        if mark == "ok":
-            ok += 1
-        else:
-            drifted.append(f"{claim['id']}: measured {value:.2f} {unit}, "
-                           f"published {expected} {unit} "
-                           f"({off * 100:.1f}% off, tolerance {claim['tolerance'] * 100:.0f}%)")
+        text = f"{claim['id']:<26} {value:9.2f} {unit}, published {expected}  ({note})"
+        if "floor" in claim:
+            # Accuracy is held to a floor, not to a speed.
+            low = value < claim["floor"]
+            lines.append(("DRIFT" if low else "ok", text))
+            continue
+        rows[claim["id"]] = (slowdown(value, expected, unit), claim["tolerance"])
+        lines.append((claim["id"], text))
+
+    verdict = judge(rows)
+    for key, text in lines:
+        mark = verdict.get(key, key)
+        print(f"  [{mark:>7}]  {text}")
+        if mark == "DRIFT":
+            failures.append(text)
 
     print()
     if skipped:
@@ -165,41 +226,25 @@ def main():
         for s in skipped:
             print(f"  {s}")
         print()
+    if not lines:
+        print("Nothing was measured, so nothing was checked.")
+        return 2
 
-    # Uniform drift is the machine, not the code.
-    #
-    # A regression in one of this engine's kernels cannot also slow PyTorch
-    # down. So when every measured row moves the same way -- and they do, this
-    # file was written watching three consecutive runs degrade together as the
-    # afternoon's work heated the card -- the finding is about machine state and
-    # failing on it would be reporting the wrong thing loudly.
-    #
-    # What a real regression looks like is the opposite: one row moves and its
-    # neighbours do not. That still fails.
-    slower = [o for o in offsets if o > 0.05]
-    faster = [o for o in offsets if o < -0.05]
-    uniform = len(offsets) >= 3 and (not faster or not slower)
+    if "machine" in verdict.values():
+        print("Rows marked 'machine' are out of tolerance together with code this")
+        print("project does not implement. Re-run on an idle machine before believing")
+        print("any of them, in either direction.\n")
 
-    if drifted and uniform:
-        direction = "slower" if slower else "faster"
-        worst = max(abs(o) for o in offsets)
-        print(f"Everything measured came out {direction}, by up to {worst * 100:.0f}%, "
-              f"including\nthe rows this project does not implement. A regression here "
-              f"cannot slow\nPyTorch down too, so this is the machine and not the code: "
-              f"a loaded box,\na warm card, or a different one entirely.\n")
-        print("Re-run on an idle machine before believing any of it. Not failing.")
-        return 0
-
-    if drifted:
-        print("Measurements no longer match what the documents publish, and they did")
-        print("not all move together, which is what a real regression looks like:\n")
-        for d in drifted:
-            print(f"  {d}")
+    if failures:
+        print("Measurements no longer match what the documents publish, and the machine")
+        print("does not explain it:\n")
+        for line in failures:
+            print(f"  {line}")
         print("\nIf it is real: update docs/performance.json and every file that cites")
         print("the number, then run tools/claimcheck.py to find them all.")
         return 1
 
-    print(f"{ok} claim(s) re-measured and still true.")
+    print(f"{len(lines)} claim(s) re-measured, none of them contradicted.")
     return 0
 
 

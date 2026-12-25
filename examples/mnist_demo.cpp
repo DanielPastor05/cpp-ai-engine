@@ -247,10 +247,10 @@ int main() {
     // ---------------------------------------------------------
     // 5. The trained model is saved and restored
     // ---------------------------------------------------------
-    std::cout << "--- 5. Persistencia ---\n";
+    std::cout << "--- 5. Persistence ---\n";
     engine::save_parameters(model, kCheckpoint);
     std::cout << "Weights saved to " << kCheckpoint << " (" << model.num_parameters()
-              << " parametros).\n";
+              << " parameters).\n";
 
     // A fresh model with random weights, which then loads the saved ones
     engine::manual_seed(999);

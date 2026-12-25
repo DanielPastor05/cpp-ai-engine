@@ -98,7 +98,7 @@ bool parse_args(int argc, char** argv, Options& opts) {
         } else {
             printf(
                 "Usage: bench_matmul\n"
-                "  [--kernel=auto|naive|tiled|register|vectorized|tensorcore]\n"
+                "  [--kernel=auto|naive|tiled|register|vectorized|tensorcore|fp16|cublas]\n"
                 "  [--size=N] [--iters=N]\n");
             return false;
         }
