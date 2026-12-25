@@ -254,7 +254,8 @@ is inside the timed region:
 
 The fp16 row reaches the same figure as cuBLAS's fp32 product, which is a different
 problem: half the bits, on units that are twice as fast at it. Its fair opponent is
-cuBLAS's own fp16 product, and that has not been measured. An earlier version of
+cuBLAS's own fp16 product, which was measured later and
+[on another card](#fp16-against-cublass-fp16-on-a-second-card). An earlier version of
 this table put 1.01× in that cell.
 
 **46.5% of peak, 1.21× behind cuBLAS** for the best hand-written kernel. On a
@@ -273,6 +274,34 @@ a reference computing something else is worse than no reference: it agrees to
 1.8e-05, which is FMA rounding. (The first version of that check divided by
 `|expected|` and reported 7.2e-03, which looked like a broken reference and was
 catastrophic cancellation in the divisor.)
+
+### fp16 against cuBLAS's fp16, on a second card
+
+An RTX 5070 Ti Laptop, 17 841 GFLOP/s of fp32 peak at its highest clock, cuBLAS
+13.6.0.2, 4096³. One process per kernel in random order, four of each, the fastest kept.
+
+| kernel | operands → result | GFLOP/s | against cuBLAS |
+|---|---|---|---|
+| **`vectorized`** | fp32 → fp32 | **9 987** | **1.27× behind** |
+| `tensorcore` | tf32 → fp32 | 4 509 | 2.81× |
+| cuBLAS, `cublasSgemm` | fp32 → fp32 | 12 676 | — |
+| **`tensorcore-fp16`** | fp16 → fp32 | **4 739** | **8.6×** |
+| cuBLAS, `cublasGemmEx` | fp16 → fp32 | 40 681 | — |
+| cuBLAS, `cublasHgemm` | fp16 → fp16 | 68 756 | — |
+
+**The hand-written fp16 kernel is 8.6× behind the product it should be compared with**,
+and on this card it is slower than the engine's own fp32 kernel, which it beats on the
+3060 Ti. It was written for that card and has not been profiled on this one.
+
+The clock is not the reason. Every row drew 66 to 71 W, at the laptop's limit of 65, and
+within it the two tensor-core kernels held the highest clocks of the table: about
+2 400 MHz, against 1 004 to 1 384 for cuBLAS.
+
+`cublasGemmEx` is the opponent because it is the same product: fp16 operands and an fp32
+result. Against the fp32 product of the same 2048² matrices both are off by 2.9e-04.
+`cublasHgemm`, which returns halves, is off by 1.7e-03, and by 4.9e-04 at 256², so its
+error grows with the length of the sum. One thing still favours cuBLAS: it is handed
+halves, where the engine's kernel reads fp32 and rounds as it stages.
 
 ### The measurement was lying, and the fix is the interesting part
 
@@ -293,7 +322,10 @@ direction of the error was systematic rather than random: every row was
 pessimistic, and the later ones more so.
 
 So the honest measurement is one process per kernel with a pause between, keeping
-the fastest observation — microbenchmark noise only ever adds time. The sweep is
+the fastest observation — microbenchmark noise only ever adds time. (Until v0.7.2 the
+bash version of that script compared the wrong column and kept the first observation
+instead. The PowerShell one did not. Which of the two took the 3060 Ti table was not
+written down.) The sweep is
 still there as an overview and now prints a warning saying its rows are not
 comparable to each other.
 

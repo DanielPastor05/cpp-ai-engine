@@ -303,10 +303,13 @@ WMMA, and tf32 reaches 31.5% because on consumer Ampere dense tf32 throughput is
 *the same* 16.2 TFLOP/s as fp32. Changing one thing — `__half` fragments stepping
 16 along K instead of 8 — takes the same tile to **9 176 GFLOP/s**, 1.8× the tf32
 one. "The famous 2× needs fp16" stops being an argument and becomes two rows of a
-table. **That is not a tie with cuBLAS:** the last column is cuBLAS in fp32, and
-its own fp16 product, the fair opponent, has not been measured here. Neither is selected automatically and neither trains anything: fp16
-loses *range*, which is what loss scaling exists to manage and this engine has
-none.
+table. **That is not a tie with cuBLAS:** the last column is cuBLAS in fp32. Its own
+fp16 product is the fair opponent, and on a second card, an RTX 5070 Ti Laptop,
+cuBLAS is [**8.6× ahead**](docs/CUDA.md#fp16-against-cublass-fp16-on-a-second-card)
+at the same precision. There `tensorcore-fp16` also loses to `vectorized`, which is
+1.27× behind cuBLAS in fp32. Neither is selected automatically and neither trains
+anything: fp16 loses *range*, which is what loss scaling exists to manage and this
+engine has none.
 
 **And the benchmark was lying before that got sorted out.** Five kernels back to
 back in one process measures temperature as much as code: the same kernel read

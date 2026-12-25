@@ -30,9 +30,9 @@ if (-not (Test-Path $bin)) {
 Write-Host "Isolated measurement: $($Size)^3, $Iters iterations, best of $Repeats"
 Write-Host "One process per kernel, 2 s between them."
 Write-Host ""
-Write-Host ("  {0,-14} {1,12} {2,11}" -f "kernel", "GFLOP/s", "% of peak")
+Write-Host ("  {0,-16} {1,12} {2,11}" -f "kernel", "GFLOP/s", "% of peak")
 
-foreach ($kernel in @("naive", "tiled", "register", "vectorized", "tensorcore", "tensorcore-fp16", "cublas")) {
+foreach ($kernel in @("naive", "tiled", "register", "vectorized", "tensorcore", "tensorcore-fp16", "cublas", "cublas-fp16", "cublas-mixed")) {
     $bestG = 0.0
     $bestPct = ""
     for ($i = 0; $i -lt $Repeats; $i++) {
@@ -48,8 +48,8 @@ foreach ($kernel in @("naive", "tiled", "register", "vectorized", "tensorcore", 
         Start-Sleep -Seconds 2
     }
     if ($bestG -gt 0.0) {
-        Write-Host ("  {0,-14} {1,12:N1} {2,10}%" -f $kernel, $bestG, $bestPct)
+        Write-Host ("  {0,-16} {1,12:N1} {2,10}%" -f $kernel, $bestG, $bestPct)
     } else {
-        Write-Host ("  {0,-14} {1,12}" -f $kernel, "unavailable")
+        Write-Host ("  {0,-16} {1,12}" -f $kernel, "unavailable")
     }
 }

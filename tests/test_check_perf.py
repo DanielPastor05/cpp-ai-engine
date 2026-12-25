@@ -67,8 +67,10 @@ class Commands(unittest.TestCase):
                             kernel)
 
     def test_every_published_kernel_is_measured(self):
+        # A claim that names its own machine was taken on another card, and running
+        # it on the one on record would say nothing about it.
         claims = check_perf.load_claims()["claims"]
-        published = {c["id"] for c in claims if c["unit"] == "GFLOP/s"}
+        published = {c["id"] for c in claims if c["unit"] == "GFLOP/s" and "machine" not in c}
         self.assertEqual(published, set(check_perf.KERNELS))
 
 

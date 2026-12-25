@@ -18,6 +18,8 @@
 
 #ifdef ENGINE_BENCH_CUBLAS
 #include <cublas_v2.h>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
 
 #include "engine/detail/storage.hpp"
 #include "engine/detail/tensor_impl.hpp"
@@ -40,8 +42,10 @@ namespace {
 
 struct Options {
     cuda::MatmulKernel kernel = cuda::MatmulKernel::Auto;
-    bool sweep = true;    // with no arguments, sweep everything
-    bool cublas = false;  // --kernel=cublas: the reference row, on its own
+    bool sweep = true;          // with no arguments, sweep everything
+    bool cublas = false;        // --kernel=cublas: the reference row, on its own
+    bool cublas_fp16 = false;   // --kernel=cublas-fp16: halves in, halves out
+    bool cublas_mixed = false;  // --kernel=cublas-mixed: halves in, fp32 out
     size_t size = 2048;
     size_t iters = 0;  // 0 = by time, not by repetition count
 };
@@ -84,6 +88,12 @@ bool parse_args(int argc, char** argv, Options& opts) {
         if (arg == "--kernel=cublas") {
             opts.cublas = true;
             opts.sweep = false;
+        } else if (arg == "--kernel=cublas-fp16") {
+            opts.cublas_fp16 = true;
+            opts.sweep = false;
+        } else if (arg == "--kernel=cublas-mixed") {
+            opts.cublas_mixed = true;
+            opts.sweep = false;
         } else if (arg.rfind("--kernel=", 0) == 0) {
             if (!parse_kernel(arg.substr(9), opts.kernel)) {
                 printf("Unknown kernel: %s\n", arg.substr(9).c_str());
@@ -98,7 +108,8 @@ bool parse_args(int argc, char** argv, Options& opts) {
         } else {
             printf(
                 "Usage: bench_matmul\n"
-                "  [--kernel=auto|naive|tiled|register|vectorized|tensorcore|fp16|cublas]\n"
+                "  [--kernel=auto|naive|tiled|register|vectorized|tensorcore|fp16|\n"
+                "            cublas|cublas-fp16|cublas-mixed]\n"
                 "  [--size=N] [--iters=N]\n");
             return false;
         }
@@ -191,58 +202,128 @@ void run_one(cuda::MatmulKernel kernel, size_t n, size_t iters, double peak) {
 // B_col x A_col with B_col = B_row^T and A_col = A_row^T yields C_col = C_row^T,
 // which read back as row-major is exactly C_row. The alternative -- two explicit
 // transposes -- would measure the transposes.
-double time_cublas_once(const Tensor& A, const Tensor& B, size_t n, size_t iters,
-                        double min_seconds) {
-    cublasHandle_t handle = nullptr;
-    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS) return 0.0;
+class Cublas {
+public:
+    Cublas() { ok_ = cublasCreate(&handle_) == CUBLAS_STATUS_SUCCESS; }
+    ~Cublas() {
+        if (ok_) cublasDestroy(handle_);
+    }
+    Cublas(const Cublas&) = delete;
+    Cublas& operator=(const Cublas&) = delete;
 
-    // Force both operands onto the device through the engine's own Storage, so
-    // this row measures the same thing the others do: a kernel over resident
-    // data, with no transfer inside the timed region.
-    const float* dA = A.storage().device();
-    const float* dB = B.storage().device();
+    bool gemm(const float* A, const float* B, float* C, size_t n) {
+        const int m = static_cast<int>(n);
+        const float alpha = 1.0f;
+        const float beta = 0.0f;
+        return ok_ && cublasSgemm(handle_, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &alpha, B, m, A, m,
+                                  &beta, C, m) == CUBLAS_STATUS_SUCCESS;
+    }
+    bool gemm(const __half* A, const __half* B, __half* C, size_t n) {
+        const int m = static_cast<int>(n);
+        const __half alpha = __float2half(1.0f);
+        const __half beta = __float2half(0.0f);
+        return ok_ && cublasHgemm(handle_, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &alpha, B, m, A, m,
+                                  &beta, C, m) == CUBLAS_STATUS_SUCCESS;
+    }
+    // Halves multiplied and fp32 accumulated, which is what tensorcore-fp16 does.
+    bool gemm(const __half* A, const __half* B, float* C, size_t n) {
+        const int m = static_cast<int>(n);
+        const float alpha = 1.0f;
+        const float beta = 0.0f;
+        return ok_ && cublasGemmEx(handle_, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &alpha, B,
+                                   CUDA_R_16F, m, A, CUDA_R_16F, m, &beta, C, CUDA_R_32F, m,
+                                   CUDA_R_32F, CUBLAS_GEMM_DEFAULT) == CUBLAS_STATUS_SUCCESS;
+    }
 
-    Tensor C({n, n}, 0.0f, false);
-    float* dC = C.storage().device_write();
+private:
+    cublasHandle_t handle_ = nullptr;
+    bool ok_ = false;
+};
 
-    const int m = static_cast<int>(n);
-    const float alpha = 1.0f;
-    const float beta = 0.0f;
-
-    auto gemm = [&] {
-        cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &alpha, dB, m, dA, m, &beta, dC, m);
-    };
-
-    gemm();  // warm-up: the first call picks a kernel and allocates workspace
-    cuda::synchronize();
-
-    const auto start = std::chrono::steady_clock::now();
-    size_t done = 0;
-    double elapsed = 0.0;
-    while (iters > 0 ? (done < iters) : (elapsed < min_seconds)) {
-        gemm();
-        ++done;
-        if (iters == 0) {
-            cuda::synchronize();
-            elapsed =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+// A matrix of __half on the device. The engine has no such tensor: its own fp16
+// kernel reads fp32 and rounds while it stages. cuBLAS takes halves in memory, so
+// it reads half the bytes and rounds nothing. That is the product a program would
+// call, and it favours cuBLAS.
+class HalfMatrix {
+public:
+    explicit HalfMatrix(const std::vector<float>& values) : count_(values.size()) {
+        std::vector<__half> host(count_);
+        for (size_t i = 0; i < count_; ++i) host[i] = __float2half(values[i]);
+        if (cudaMalloc(&data_, count_ * sizeof(__half)) != cudaSuccess) {
+            data_ = nullptr;
+        } else if (cudaMemcpy(data_, host.data(), count_ * sizeof(__half),
+                              cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaFree(data_);
+            data_ = nullptr;
         }
     }
-    cuda::synchronize();
-    elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    ~HalfMatrix() { cudaFree(data_); }
+    HalfMatrix(const HalfMatrix&) = delete;
+    HalfMatrix& operator=(const HalfMatrix&) = delete;
 
-    cublasDestroy(handle);
-    return elapsed / static_cast<double>(done);
-}
+    __half* get() const { return static_cast<__half*>(data_); }
 
-double time_cublas(const Tensor& A, const Tensor& B, size_t n, size_t iters, double min_seconds) {
+    std::vector<float> to_vector() const {
+        std::vector<__half> host(count_);
+        if (cudaMemcpy(host.data(), data_, count_ * sizeof(__half), cudaMemcpyDeviceToHost) !=
+            cudaSuccess) {
+            return {};
+        }
+        std::vector<float> values(count_);
+        for (size_t i = 0; i < count_; ++i) values[i] = __half2float(host[i]);
+        return values;
+    }
+
+private:
+    void* data_ = nullptr;
+    size_t count_;
+};
+
+// The shortest of the timing windows, in seconds, or 0 if cuBLAS refused.
+template <typename In, typename Out>
+double time_cublas(const In* A, const In* B, Out* C, size_t n, size_t iters, double min_seconds) {
+    Cublas cublas;
     double best = 0.0;
     for (int w = 0; w < kTimingWindows; ++w) {
-        const double t = time_cublas_once(A, B, n, iters, min_seconds);
-        if (t == 0.0) return 0.0;
+        // The first call picks a kernel and allocates workspace.
+        if (!cublas.gemm(A, B, C, n)) return 0.0;
+        cuda::synchronize();
+
+        const auto start = std::chrono::steady_clock::now();
+        size_t done = 0;
+        double elapsed = 0.0;
+        while (iters > 0 ? (done < iters) : (elapsed < min_seconds)) {
+            if (!cublas.gemm(A, B, C, n)) return 0.0;
+            ++done;
+            if (iters == 0) {
+                cuda::synchronize();
+                elapsed =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            }
+        }
+        cuda::synchronize();
+        elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double t = elapsed / static_cast<double>(done);
         if (best == 0.0 || t < best) best = t;
     }
     return best;
+}
+
+// The scale is max(1, |expected|), the same one the parity test uses, and the
+// reason matters. Dividing by |expected| alone reports a huge relative error
+// for any element whose true value happens to sit near zero -- and in a sum
+// of n products of N(0,1) values, plenty do. The first version of this check
+// did exactly that and reported 7.2e-03, which looked like a broken
+// reference row and was really just catastrophic cancellation in the divisor.
+double worst_difference(const std::vector<float>& got, const std::vector<float>& expected) {
+    if (got.size() != expected.size()) return INFINITY;
+    double worst = 0.0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double scale = std::max(1.0, std::abs((double)expected[i]));
+        const double difference = std::abs((double)got[i] - expected[i]) / scale;
+        if (!(difference <= worst)) worst = difference;  // a NaN has to stay
+    }
+    return worst;
 }
 
 // Not just timed: checked. A reference row that computed something else would
@@ -251,47 +332,90 @@ double time_cublas(const Tensor& A, const Tensor& B, size_t n, size_t iters, dou
 bool cublas_agrees(size_t n) {
     Tensor A = Tensor::randn({n, n});
     Tensor B = Tensor::randn({n, n});
-
-    cuda::set_matmul_kernel(cuda::MatmulKernel::Auto);
-    const Tensor want = A.matmul(B);
-    const std::vector<float> expected = want.to_vector();
-
-    const double seconds = time_cublas_once(A, B, n, 1, 0.0);
-    if (seconds == 0.0) return false;
-
-    cublasHandle_t handle = nullptr;
-    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS) return false;
     Tensor C({n, n}, 0.0f, false);
-    const int m = static_cast<int>(n);
-    const float alpha = 1.0f;
-    const float beta = 0.0f;
-    cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, m, m, &alpha, B.storage().device(), m,
-                A.storage().device(), m, &beta, C.storage().device_write(), m);
-    cuda::synchronize();
-    cublasDestroy(handle);
+    cuda::set_matmul_kernel(cuda::MatmulKernel::Auto);
+    const std::vector<float> expected = A.matmul(B).to_vector();
 
-    const std::vector<float> got = C.to_vector();
-
-    // The scale is max(1, |expected|), the same one the parity test uses, and the
-    // reason matters. Dividing by |expected| alone reports a huge relative error
-    // for any element whose true value happens to sit near zero -- and in a sum
-    // of n products of N(0,1) values, plenty do. The first version of this check
-    // did exactly that and reported 7.2e-03, which looked like a broken
-    // reference row and was really just catastrophic cancellation in the divisor.
-    double worst = 0.0;
-    for (size_t i = 0; i < got.size(); ++i) {
-        const double scale = std::max(1.0, std::abs((double)expected[i]));
-        worst = std::max(worst, std::abs((double)got[i] - expected[i]) / scale);
+    Cublas cublas;
+    if (!cublas.gemm(A.storage().device(), B.storage().device(), C.storage().device_write(), n)) {
+        return false;
     }
-    printf("cuBLAS agrees with the engine to %.1e relative error on %zux%zu\n\n", worst, n, n);
+    cuda::synchronize();
+    const double worst = worst_difference(C.to_vector(), expected);
+    printf("cuBLAS agrees with the engine to %.1e relative error on %zux%zu\n", worst, n, n);
     return worst < 1e-4;
+}
+
+// How far a product is from another as a whole. For fp16 the worst element says
+// little: it is one that cancelled to almost nothing after the partial sums had
+// been rounded at their own size.
+double relative_error(const std::vector<float>& got, const std::vector<float>& expected) {
+    if (got.size() != expected.size()) return INFINITY;
+    double difference = 0.0;
+    double total = 0.0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double d = (double)got[i] - expected[i];
+        difference += d * d;
+        total += (double)expected[i] * expected[i];
+    }
+    return std::sqrt(difference / total);
+}
+
+// The fp16 products against the fp32 one. A wrong product, or a transposed one, is
+// off by more than its own size. The errors are printed because they are not the
+// same: accumulating in halves costs more of them the longer the sum is.
+bool cublas_fp16_agrees(size_t n) {
+    Tensor A = Tensor::randn({n, n});
+    Tensor B = Tensor::randn({n, n});
+    Tensor C({n, n}, 0.0f, false);
+    cuda::set_matmul_kernel(cuda::MatmulKernel::Auto);
+    const std::vector<float> expected = A.matmul(B).to_vector();
+    cuda::set_matmul_kernel(cuda::MatmulKernel::TensorCoreFp16);
+    const double ours = relative_error(A.matmul(B).to_vector(), expected);
+
+    const HalfMatrix a(A.to_vector()), b(B.to_vector()), c(std::vector<float>(n * n));
+    Cublas cublas;
+    if (!a.get() || !b.get() || !c.get() || !cublas.gemm(a.get(), b.get(), c.get(), n) ||
+        !cublas.gemm(a.get(), b.get(), C.storage().device_write(), n)) {
+        return false;
+    }
+    cuda::synchronize();
+    const double halves = relative_error(c.to_vector(), expected);
+    const double mixed = relative_error(C.to_vector(), expected);
+    printf(
+        "Error of fp16 against fp32 on %zux%zu: tensorcore-fp16 %.1e, cublas-fp16 %.1e, "
+        "cublas-mixed %.1e\n",
+        n, n, ours, halves, mixed);
+    return halves < 1e-2 && mixed < 1e-2;
 }
 
 void run_cublas(size_t n, size_t iters, double peak) {
     Tensor A = Tensor::randn({n, n});
     Tensor B = Tensor::randn({n, n});
-    const double seconds = time_cublas(A, B, n, iters, 0.4);
+    Tensor C({n, n}, 0.0f, false);
+
+    // Force the operands onto the device through the engine's own Storage, so
+    // this row measures the same thing the others do: a kernel over resident
+    // data, with no transfer inside the timed region.
+    const double seconds = time_cublas(A.storage().device(), B.storage().device(),
+                                       C.storage().device_write(), n, iters, 0.4);
     if (seconds > 0.0) report("cuBLAS", seconds, n, peak);
+}
+
+void run_cublas_fp16(size_t n, size_t iters, double peak) {
+    const HalfMatrix a(Tensor::randn({n, n}).to_vector()), b(Tensor::randn({n, n}).to_vector()),
+        c(std::vector<float>(n * n));
+    if (!a.get() || !b.get() || !c.get()) return;
+    const double seconds = time_cublas(a.get(), b.get(), c.get(), n, iters, 0.4);
+    if (seconds > 0.0) report("cublas-fp16", seconds, n, peak);
+}
+
+void run_cublas_mixed(size_t n, size_t iters, double peak) {
+    const HalfMatrix a(Tensor::randn({n, n}).to_vector()), b(Tensor::randn({n, n}).to_vector());
+    Tensor C({n, n}, 0.0f, false);
+    if (!a.get() || !b.get()) return;
+    const double seconds = time_cublas(a.get(), b.get(), C.storage().device_write(), n, iters, 0.4);
+    if (seconds > 0.0) report("cublas-mixed", seconds, n, peak);
 }
 
 #endif  // ENGINE_BENCH_CUBLAS
@@ -338,9 +462,11 @@ int main(int argc, char** argv) {
                opts.size, opts.size, intensity,
                intensity > ridge ? "compute bound" : "memory bound");
         printf("  %-14s %10s %12s %11s\n", "kernel", "time", "GFLOP/s", "% of peak");
-        if (opts.cublas) {
+        if (opts.cublas || opts.cublas_fp16 || opts.cublas_mixed) {
 #ifdef ENGINE_BENCH_CUBLAS
-            run_cublas(opts.size, opts.iters, peak);
+            if (opts.cublas) run_cublas(opts.size, opts.iters, peak);
+            if (opts.cublas_fp16) run_cublas_fp16(opts.size, opts.iters, peak);
+            if (opts.cublas_mixed) run_cublas_mixed(opts.size, opts.iters, peak);
 #else
             printf("  built without cuBLAS\n");
 #endif
@@ -358,8 +484,13 @@ int main(int argc, char** argv) {
     // and carrying on.
     const bool cublas_ok = cublas_agrees(256);
     if (!cublas_ok) {
-        printf("cuBLAS disagrees with the engine: the reference row is suppressed.\n\n");
+        printf("cuBLAS disagrees with the engine: the reference row is suppressed.\n");
     }
+    const bool cublas_fp16_ok = cublas_fp16_agrees(256) && cublas_fp16_agrees(2048);
+    if (!cublas_fp16_ok) {
+        printf("cuBLAS in fp16 disagrees with the engine: its rows are suppressed.\n");
+    }
+    printf("\n");
 #endif
 
     // TensorCore only when the hardware has it. It is listed after the fp32
@@ -397,6 +528,12 @@ int main(int argc, char** argv) {
         if (cublas_ok) {
             let_clocks_settle();
             run_cublas(n, opts.iters, peak);
+        }
+        if (cublas_fp16_ok) {
+            let_clocks_settle();
+            run_cublas_fp16(n, opts.iters, peak);
+            let_clocks_settle();
+            run_cublas_mixed(n, opts.iters, peak);
         }
 #endif
         printf("\n");

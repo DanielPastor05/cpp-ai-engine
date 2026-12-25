@@ -385,6 +385,82 @@
         "docs/CUDA.md"
       ],
       "tolerance": 0.1
+    },
+    {
+      "id": "matmul-vectorized-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 9987,
+      "unit": "GFLOP/s",
+      "how": "bench_matmul --size=4096 --kernel=vectorized: one process per kernel, random order, best of four",
+      "cited_in": [
+        "docs/CUDA.md"
+      ],
+      "tolerance": 0.1
+    },
+    {
+      "id": "matmul-cublas-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 12676,
+      "unit": "GFLOP/s",
+      "how": "the same through cublasSgemm",
+      "cited_in": [
+        "docs/CUDA.md"
+      ],
+      "tolerance": 0.1
+    },
+    {
+      "id": "matmul-behind-cublas-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 1.27,
+      "unit": "x",
+      "how": "matmul-cublas-rtx5070ti / matmul-vectorized-rtx5070ti",
+      "cited_in": [
+        "README.md",
+        "docs/CUDA.md"
+      ],
+      "derived_from": [
+        "matmul-cublas-rtx5070ti",
+        "matmul-vectorized-rtx5070ti"
+      ],
+      "tolerance": 0.1
+    },
+    {
+      "id": "matmul-fp16-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 4739,
+      "unit": "GFLOP/s",
+      "how": "the same with --kernel=fp16",
+      "cited_in": [
+        "docs/CUDA.md"
+      ],
+      "tolerance": 0.1
+    },
+    {
+      "id": "matmul-cublas-mixed-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 40681,
+      "unit": "GFLOP/s",
+      "how": "the same with --kernel=cublas-mixed: cublasGemmEx, fp16 operands and an fp32 result",
+      "cited_in": [
+        "docs/CUDA.md"
+      ],
+      "tolerance": 0.1
+    },
+    {
+      "id": "matmul-fp16-behind-cublas-rtx5070ti",
+      "machine": "NVIDIA GeForce RTX 5070 Ti Laptop GPU, driver 621.47, cuBLAS 13.6.0.2",
+      "value": 8.6,
+      "unit": "x",
+      "how": "matmul-cublas-mixed-rtx5070ti / matmul-fp16-rtx5070ti",
+      "cited_in": [
+        "README.md",
+        "docs/CUDA.md"
+      ],
+      "derived_from": [
+        "matmul-cublas-mixed-rtx5070ti",
+        "matmul-fp16-rtx5070ti"
+      ],
+      "tolerance": 0.1
     }
   ]
 }
