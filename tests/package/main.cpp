@@ -16,6 +16,7 @@
 // checks a number catches that. A build that only compiles does not.
 
 #include "engine/autograd.hpp"
+#include "engine/cuda.hpp"
 #include "engine/nn.hpp"
 #include "engine/tensor.hpp"
 
@@ -38,6 +39,11 @@ int main() {
     engine::nn::Linear layer(4, 2);
     const engine::Tensor out = layer.forward(engine::Tensor({3, 4}, 1.0f, false));
     std::printf("Linear(4,2) on a (3,4) batch -> %s (expected (3, 2))\n", out.shape_str().c_str());
+
+    // The call as v0.7.1 had it, before LayerNorm got a threshold of its own. A patch
+    // release does not get to break it.
+    engine::cuda::set_thresholds(engine::cuda::min_matmul_flops(),
+                                 engine::cuda::min_elementwise_elements());
 
     const bool ok = std::fabs(gradient - 6.0f) < 1e-6f && out.shape() == std::vector<size_t>{3, 2};
 

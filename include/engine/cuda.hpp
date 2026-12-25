@@ -208,6 +208,10 @@ size_t min_elementwise_elements();
 // changes is that it can now be swept like the other two.
 size_t min_layernorm_elements();
 void set_thresholds(size_t matmul_flops, size_t elementwise_elements, size_t layernorm_elements);
+// Leaves the LayerNorm one as it is.
+inline void set_thresholds(size_t matmul_flops, size_t elementwise_elements) {
+    set_thresholds(matmul_flops, elementwise_elements, min_layernorm_elements());
+}
 
 // ---------------------------------------------------------
 // Host <-> device transfer accounting.
