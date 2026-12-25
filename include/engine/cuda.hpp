@@ -58,6 +58,12 @@ struct DeviceInfo {
 // An optional will not compile if the caller forgets.
 std::optional<DeviceInfo> device_info();
 
+// Bytes of the card that nobody is using at the moment, this program included, and
+// zero without a card. A driver that shares the card with a desktop will lend it more
+// than it has and page the difference over PCIe, so for something large this is worth
+// asking first: running out does not look like a failure, it looks like a slow card.
+size_t free_memory();
+
 // Waits for launched kernels to finish. Only needed for measurement: the copies
 // are synchronising, so correctness never depends on this.
 void synchronize();

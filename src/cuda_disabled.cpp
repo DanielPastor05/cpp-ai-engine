@@ -27,6 +27,9 @@ void set_enabled(bool) {}
 std::optional<DeviceInfo> device_info() {
     return std::nullopt;
 }
+size_t free_memory() {
+    return 0;
+}
 void synchronize() {}
 
 int compiled_version() {

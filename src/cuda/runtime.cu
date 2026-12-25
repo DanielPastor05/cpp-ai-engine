@@ -193,6 +193,26 @@ std::optional<DeviceInfo> device_info() {
     return context().info;
 }
 
+size_t free_memory() {
+    if (!available()) return 0;
+    size_t free = 0;
+    size_t total = 0;
+    check(cudaMemGetInfo(&free, &total), "cudaMemGetInfo");
+
+    // The pool never gives a block back, so what this program has let go of is taken
+    // as far as the driver is concerned and there for the asking as far as this is.
+    cudaMemPool_t pool = nullptr;
+    size_t reserved = 0;
+    size_t used = 0;
+    if (context().memory_pools && cudaDeviceGetDefaultMemPool(&pool, 0) == cudaSuccess &&
+        cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved) ==
+            cudaSuccess &&
+        cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess) {
+        free += reserved - used;
+    }
+    return free;
+}
+
 void synchronize() {
     if (!context().usable) return;
     check(cudaDeviceSynchronize(), "cudaDeviceSynchronize");

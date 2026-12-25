@@ -170,6 +170,22 @@ void run_cuda_parity_tests() {
                      "         start, that is the first thing to look at.\n";
     }
 
+    // Half as much as what goes there, because other programs use the card too.
+    {
+        constexpr size_t kBytes = size_t{256} << 20;
+        const size_t before = cuda::free_memory();
+        size_t during = 0;
+        {
+            Tensor large({kBytes / sizeof(float)}, 0.0f, false);
+            cuda::to_device(large);
+            during = cuda::free_memory();
+        }
+        const size_t after = cuda::free_memory();
+        testing::check(before <= info.total_memory && during + kBytes / 2 < before &&
+                           during + kBytes / 2 < after,
+                       "What is free on the card falls with what is put there, and comes back");
+    }
+
     cuda::reset_kernel_counters();
 
     // The normal thresholds would send everything here to the CPU, which is the
