@@ -21,6 +21,8 @@ set(SOURCES
     src/transformer.cpp
     src/optim.cpp
     src/serialize.cpp
+    src/safetensors.cpp
+    src/json.cpp
     src/data.cpp
     src/parallel.cpp
     src/storage.cpp
@@ -201,7 +203,8 @@ add_executable(test_engine
     tests/test_reference.cpp
     tests/test_cuda_indexing.cpp
     tests/test_cuda_parity.cpp
-    tests/test_robustness.cpp)
+    tests/test_robustness.cpp
+    tests/test_safetensors.cpp)
 target_include_directories(test_engine PRIVATE tests)
 # The fixtures are read from the source tree, not the build tree
 target_compile_definitions(test_engine PRIVATE
@@ -212,7 +215,8 @@ target_link_libraries(test_engine PRIVATE engine)
 # side, and a crash names the suite it happened in. Running test_engine with no
 # arguments still runs everything. The timeout is for the concurrency tests, whose
 # way of failing is to hang.
-foreach(suite tensor autograd nn conv transformer reference cuda_indexing cuda_parity robustness)
+foreach(suite tensor autograd nn conv transformer reference cuda_indexing cuda_parity robustness
+        safetensors)
     add_test(NAME ${suite} COMMAND test_engine ${suite})
     set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
 endforeach()

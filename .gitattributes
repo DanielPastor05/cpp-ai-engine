@@ -8,6 +8,7 @@
 # engine instead of in git.
 *.bin binary
 *-ubyte binary
+*.safetensors binary
 
 # Generated or vendored content excluded from language statistics, so the
 # repository is reported as the C++ it is.

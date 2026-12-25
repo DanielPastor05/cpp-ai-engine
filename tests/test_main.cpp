@@ -19,6 +19,7 @@ constexpr Suite kSuites[] = {
     {"cuda_indexing", run_cuda_indexing_tests},
     {"cuda_parity", run_cuda_parity_tests},
     {"robustness", run_robustness_tests},
+    {"safetensors", run_safetensors_tests},
 };
 
 }  // namespace

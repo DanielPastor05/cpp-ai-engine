@@ -1,6 +1,6 @@
 // libFuzzer target for the weight-file parser.
 //
-// This is the only input to the engine that does not come from its own API. A
+// This is an input to the engine that does not come from its own API. A
 // checkpoint is a thing people download, and `src/serialize.cpp` reads three
 // 32-bit sizes out of its header and allocates on all of them.
 //
